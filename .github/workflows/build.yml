@@ -70,7 +70,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ steps.version.outputs.tag }}" \
-            "Kept-${{ steps.version.outputs.tag }}-ios.ipa" \
-            "Kept-${{ steps.version.outputs.tag }}-macos-arm64.dmg" \
-            --generate-notes
+          TAG="${{ steps.version.outputs.tag }}"
+          ASSETS=(
+            "Kept-${TAG}-ios.ipa"
+            "Kept-${TAG}-macos-arm64.dmg"
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --generate-notes
+          fi

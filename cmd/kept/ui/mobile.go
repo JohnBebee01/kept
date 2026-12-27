@@ -10,175 +10,129 @@ import (
 	"kept/internal/keptcore"
 )
 
-type mobileTab string
+type mobileRoute struct {
+	Kind       string // "bookmarks" | "categories" | "folder" | "cleanup" | "logs" | "detail" | "versions" | "settings"
+	Title      string
+	FolderPath string
+	BookmarkID string
+}
 
-const (
-	tabBookmarks  mobileTab = "bookmarks"
-	tabCategories mobileTab = "categories"
-	tabVersions   mobileTab = "versions"
-	tabSettings   mobileTab = "settings"
-)
-
-// mobileShellView renders a true native iOS layout (safe-area header + full-width pushed pages + bottom tab bar).
+// mobileShellView uses 100% official NSGo iOS primitives:
+// - ui.TabShell with SF Symbols (SystemIcon) → native UITabBar / Liquid Glass floating bar
+// - base.Nav + ui.NavPage + ui.NavHeader → native UINavigationController with swipe-back & blur
+// - core.HeaderSearch with Scopes → native UISearchController
+// - ui.TabBarInset → keeps scrolling content clear of the floating bottom bar
 func mobileShellView(cx *core.Scope, m *AppModel) core.Node {
-	tab := core.NewSignal(cx, tabBookmarks)
-	inSubList := core.NewSignal(cx, false) // true when pushed from Categories -> a folder/category list
-	inDetail := core.NewSignal(cx, false)  // true when viewing a bookmark's detail page
-	inLogs := core.NewSignal(cx, false)    // true when viewing sync logs from Settings/Categories
+	selectedTab := core.NewSignal(cx, 0)
 
-	safe := func() core.Edges { return core.Insets(cx) }
+	bookmarksNav := base.NewNav(cx, mobileRoute{Kind: "bookmarks", Title: "全部书签"})
+	categoriesNav := base.NewNav(cx, mobileRoute{Kind: "categories", Title: "分类"})
+	versionsNav := base.NewNav(cx, mobileRoute{Kind: "versions", Title: "版本历史"})
+	settingsNav := base.NewNav(cx, mobileRoute{Kind: "settings", Title: "设置"})
 
-	openBookmarkDetail := func(b keptcore.BookmarkItem) {
-		m.SelectedID.Set(b.ID)
-		inDetail.Set(true)
-	}
-
-	openCategoryList := func(f SidebarFilter) {
-		m.SetFilter(f)
-		inSubList.Set(true)
-		inDetail.Set(false)
-		inLogs.Set(false)
-		tab.Set(tabBookmarks)
+	renderPage := func(nav *base.Nav[mobileRoute]) func(*core.Scope, mobileRoute, func() int) base.NavPage {
+		return func(cx *core.Scope, r mobileRoute, _ func() int) base.NavPage {
+			switch r.Kind {
+			case "bookmarks":
+				return mobileBookmarksPage(cx, m, nav, r, true)
+			case "folder":
+				return mobileBookmarksPage(cx, m, nav, r, false)
+			case "categories":
+				return mobileCategoriesPage(cx, m, nav)
+			case "cleanup":
+				return ui.NavPage(cx, base.NavPage{
+					Title:    "重复与整理",
+					Children: []core.Node{cleanupHealthView(cx, m)},
+				}, ui.NavHeader{Title: "重复与整理"})
+			case "logs":
+				return ui.NavPage(cx, base.NavPage{
+					Title:    "同步日志",
+					Children: []core.Node{syncLogView(cx, m)},
+				}, ui.NavHeader{Title: "同步日志"})
+			case "detail":
+				return mobileDetailPage(cx, m, nav, r.BookmarkID)
+			case "versions":
+				return ui.NavPage(cx, base.NavPage{
+					Title: "版本历史",
+					Children: []core.Node{
+						core.View{
+							Class:     "flex-1 bg-gv-canvas",
+							StyleFunc: func() core.Style { return core.Style{Padding: core.Edges{Bottom: ui.TabBarInset(cx)}} },
+							Children:  []core.Node{versionsView(cx, m)},
+						},
+					},
+				}, ui.NavHeader{
+					Title: "版本历史",
+					Trailing: []core.Node{
+						ui.Button{Icon: lucide.RefreshCw, Label: "刷新远端", Variant: ui.ButtonGhost, Side: 32, IconSize: 17,
+							Busy: m.VersionsBusy.Get, OnPress: m.RefreshRemoteVersions},
+					},
+				})
+			case "settings":
+				return ui.NavPage(cx, base.NavPage{
+					Title: "设置",
+					Children: []core.Node{
+						core.View{
+							Class:     "flex-1 bg-gv-canvas",
+							StyleFunc: func() core.Style { return core.Style{Padding: core.Edges{Bottom: ui.TabBarInset(cx)}} },
+							Children:  []core.Node{settingsView(cx, m)},
+						},
+					},
+				}, ui.NavHeader{Title: "设置"})
+			default:
+				return ui.NavPage(cx, base.NavPage{Title: r.Title}, ui.NavHeader{Title: r.Title})
+			}
+		}
 	}
 
 	return core.View{
 		TestID: "mobile-shell-root",
-		Class:  "flex-1 bg-gv-canvas overflow-hidden",
+		Class:  "flex-1 bg-gv-canvas",
 		Children: []core.Node{
-			// Top navigation bar with iOS safe-area inset
-			core.View{
-				Class: "bg-gv-list border-b border-gv-line",
-				StyleFunc: func() core.Style {
-					return core.Style{Padding: core.Edges{Top: safe().Top, Left: 12, Right: 12, Bottom: 8}}
+			ui.TabShell{
+				TestID:   "mobile-tab-shell",
+				Selected: selectedTab.Get,
+				OnChange: func(i int) {
+					selectedTab.Set(i)
+					if i == 2 {
+						m.RefreshRemoteVersions()
+					}
 				},
-				Children: []core.Node{
-					core.View{
-						Class: "flex-row items-center gap-2 h-[40px]",
-						Children: []core.Node{
-							core.Show{
-								When: func() bool { return inDetail.Get() || inLogs.Get() || (tab.Get() == tabBookmarks && inSubList.Get()) },
-								Then: func(*core.Scope) core.Node {
-									return ui.Button{
-										Icon: lucide.ChevronLeft, Label: "返回", Variant: ui.ButtonGhost, Side: 32, IconSize: 20,
-										Tint: func() core.Color { return themeColor(cx, "gv-accent") },
-										OnPress: func() {
-											switch {
-											case inDetail.Get():
-												inDetail.Set(false)
-											case inLogs.Get():
-												inLogs.Set(false)
-											case inSubList.Get():
-												inSubList.Set(false)
-												tab.Set(tabCategories)
-											}
-										},
-									}
-								},
-							},
-							core.Text{
-								MaxLines: 1,
-								Class:    "flex-1 text-[18px] font-bold text-gv-fg",
-								ContentFunc: func() string {
-									if inDetail.Get() {
-										if b := m.ActiveBookmark(); b != nil {
-											return b.Title
-										}
-										return "书签详情"
-									}
-									if inLogs.Get() {
-										return "同步日志"
-									}
-									switch tab.Get() {
-									case tabCategories:
-										return "分类与文件夹"
-									case tabVersions:
-										return "版本历史"
-									case tabSettings:
-										return "设置"
-									default:
-										return m.CurrentTitle()
-									}
-								},
-							},
-							core.Show{
-								When: func() bool { return !inDetail.Get() && !inLogs.Get() },
-								Then: func(*core.Scope) core.Node {
-									return core.View{
-										Class: "flex-row items-center gap-1",
-										Children: []core.Node{
-											ui.Button{
-												Icon: lucide.RefreshCw, Label: "同步", Variant: ui.ButtonGhost, Side: 34, IconSize: 17,
-												Busy:    func() bool { return m.SyncState.Get() == SyncBusy },
-												Tint:    func() core.Color { return themeColor(cx, "gv-fg2") },
-												OnPress: func() { m.PullRemote(false, false) },
-											},
-											ui.Button{
-												Icon: lucide.Plus, Label: "新建书签", Variant: ui.ButtonPrimary, Side: 34, IconSize: 17,
-												OnPress: m.StartCreate,
-											},
-										},
-									}
-								},
-							},
+				Tabs: []ui.ShellTab{
+					{
+						Text:       "书签",
+						Icon:       lucide.Bookmark,
+						SystemIcon: "bookmark",
+						TestID:     "tab-bookmarks",
+						Content: func(*core.Scope) core.Node {
+							return bookmarksNav.Stack(core.Style{FlexGrow: 1}, renderPage(bookmarksNav))
 						},
 					},
-				},
-			},
-			// Main full-width content area
-			core.View{
-				Class: "flex-1 overflow-hidden",
-				Children: []core.Node{
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						if inDetail.Get() {
-							b := m.ActiveBookmark()
-							if b == nil {
-								return detailEmpty(cx, m)
-							}
-							return mobileDetailView(cx, m, *b, func() { inDetail.Set(false) })
-						}
-						if inLogs.Get() {
-							return syncLogView(cx, m)
-						}
-						switch tab.Get() {
-						case tabCategories:
-							return mobileCategoriesView(cx, m, openCategoryList, func() { inLogs.Set(true) })
-						case tabVersions:
-							return versionsView(cx, m)
-						case tabSettings:
-							return settingsView(cx, m)
-						default:
-							if m.Filter.Get().Kind == FilterDuplicates {
-								return cleanupHealthView(cx, m)
-							}
-							return mobileBookmarksListView(cx, m, openBookmarkDetail)
-						}
-					}),
-				},
-			},
-			// Bottom iOS Tab Bar with safe-area bottom inset
-			core.View{
-				Class: "bg-gv-list border-t border-gv-line",
-				StyleFunc: func() core.Style {
-					return core.Style{Padding: core.Edges{Top: 6, Bottom: maxPoints(safe().Bottom, 8), Left: 8, Right: 8}}
-				},
-				Children: []core.Node{
-					core.View{
-						Class: "flex-row items-center",
-						Children: []core.Node{
-							mobileTabItem(cx, "书签", lucide.Bookmark, func() bool { return tab.Get() == tabBookmarks && !inLogs.Get() }, func() {
-								inDetail.Set(false); inLogs.Set(false); inSubList.Set(false)
-								m.SetFilter(SidebarFilter{Kind: FilterAll})
-								tab.Set(tabBookmarks)
-							}),
-							mobileTabItem(cx, "分类", lucide.LayoutGrid, func() bool { return tab.Get() == tabCategories && !inLogs.Get() }, func() {
-								inDetail.Set(false); inLogs.Set(false); tab.Set(tabCategories)
-							}),
-							mobileTabItem(cx, "版本", lucide.ArchiveRestore, func() bool { return tab.Get() == tabVersions && !inLogs.Get() }, func() {
-								inDetail.Set(false); inLogs.Set(false); tab.Set(tabVersions); m.RefreshRemoteVersions()
-							}),
-							mobileTabItem(cx, "设置", lucide.Settings, func() bool { return tab.Get() == tabSettings && !inLogs.Get() }, func() {
-								inDetail.Set(false); inLogs.Set(false); tab.Set(tabSettings)
-							}),
+					{
+						Text:       "分类",
+						Icon:       lucide.LayoutGrid,
+						SystemIcon: "square.grid.2x2",
+						TestID:     "tab-categories",
+						Content: func(*core.Scope) core.Node {
+							return categoriesNav.Stack(core.Style{FlexGrow: 1}, renderPage(categoriesNav))
+						},
+					},
+					{
+						Text:       "版本",
+						Icon:       lucide.ArchiveRestore,
+						SystemIcon: "clock.arrow.circlepath",
+						TestID:     "tab-versions",
+						Content: func(*core.Scope) core.Node {
+							return versionsNav.Stack(core.Style{FlexGrow: 1}, renderPage(versionsNav))
+						},
+					},
+					{
+						Text:       "设置",
+						Icon:       lucide.Settings,
+						SystemIcon: "gearshape",
+						TestID:     "tab-settings",
+						Content: func(*core.Scope) core.Node {
+							return settingsNav.Stack(core.Style{FlexGrow: 1}, renderPage(settingsNav))
 						},
 					},
 				},
@@ -193,135 +147,110 @@ func mobileShellView(cx *core.Scope, m *AppModel) core.Node {
 	}
 }
 
-func maxPoints(a, b core.Points) core.Points {
-	if a > b {
-		return a
-	}
-	return b
-}
+func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute], r mobileRoute, isRoot bool) base.NavPage {
+	var scrollRef core.Ref
+	localQuery := core.NewSignal(cx, "")
+	scopeIdx := core.NewSignal(cx, 0) // 0=全部 1=仅域名 2=仅 IP
 
-func mobileTabItem(cx *core.Scope, label string, glyph func() *core.SVG, active func() bool, onPress func()) core.Node {
-	return core.View{
-		Role:    core.RoleButton,
-		Label:   label,
-		Class:   "flex-1 items-center justify-center gap-1 py-1",
-		OnPress: func(core.PressEvent) { onPress() },
-		Children: []core.Node{
-			core.Dynamic(func(*core.Scope) core.Node {
-				c := themeColor(cx, "gv-fg3")
-				if active() {
-					c = themeColor(cx, "gv-accent")
-				}
-				return iconColor(glyph(), 20, c)
-			}),
-			core.Text{
-				StyleFunc: func() core.Style {
-					c := themeColor(cx, "gv-fg3")
-					w := core.FontWeight(400)
-					if active() {
-						c = themeColor(cx, "gv-accent")
-						w = 600
-					}
-					return core.Style{FontSize: 10.5, FontWeight: w, Color: c}
-				},
-				Content: label,
+	header := ui.NavHeader{
+		Title:  r.Title,
+		Scroll: &scrollRef,
+		Search: &core.HeaderSearch{
+			TextFunc:    localQuery.Get,
+			Placeholder: "搜索书签、域名或备注",
+			OnChange:    localQuery.Set,
+			OnCancel:    func() { localQuery.Set("") },
+			Scopes:      []string{"全部", "仅域名", "仅 IP"},
+			SelectedScopeFunc: scopeIdx.Get,
+			OnScopeChange: func(i int) {
+				scopeIdx.Set(i)
+			},
+		},
+		Trailing: []core.Node{
+			ui.Button{
+				Icon: lucide.RefreshCw, Label: "同步", Variant: ui.ButtonGhost, Side: 32, IconSize: 17,
+				Busy:    func() bool { return m.SyncState.Get() == SyncBusy },
+				OnPress: func() { m.PullRemote(false, false) },
+			},
+			ui.Button{
+				Icon: lucide.Plus, Label: "新建书签", Variant: ui.ButtonGhost, Side: 32, IconSize: 19,
+				OnPress: m.StartCreate,
 			},
 		},
 	}
-}
 
-func mobileBookmarksListView(cx *core.Scope, m *AppModel, onOpen func(keptcore.BookmarkItem)) core.Node {
-	return core.View{
-		Class: "flex-1 bg-gv-canvas overflow-hidden",
+	page := base.NavPage{
+		Title: r.Title,
 		Children: []core.Node{
-			// Full-width search bar + All/Domain/IP filter pills
-			core.View{
-				Class: "px-3 pt-2.5 pb-2 gap-2 bg-gv-list border-b border-gv-line-soft",
-				Children: []core.Node{
-					core.View{
-						Class: "flex-row items-center gap-2 h-[36px] px-3 rounded-[10px] bg-gv-fill",
-						Children: []core.Node{
-							icon(lucide.Search(), 14, "text-gv-fg3"),
-							base.Input{
-								Placeholder:   "搜索书签、域名或备注",
-								NoAutoCorrect: true,
-								Value:         m.Search.Get,
-								OnChange:      m.Search.Set,
-								Class:         "flex-1 h-full text-[14px] text-gv-fg",
-								StyleFunc: func() core.Style {
-									return core.Style{PlaceholderColor: themeColor(cx, "gv-fg3"), CaretColor: themeColor(cx, "gv-accent"), Background: core.Transparent, BorderWidth: 0}
-								},
-							},
-							core.Show{
-								When: func() bool { return m.Search.Get() != "" },
-								Then: func(*core.Scope) core.Node {
-									return ui.Button{Icon: lucide.CircleX, Label: "清除", Variant: ui.ButtonGhost, Side: 22, IconSize: 14, OnPress: func() { m.Search.Set("") }}
-								},
-							},
-						},
-					},
-					core.View{
-						Class: "flex-row items-center gap-1.5",
-						Children: func() []core.Node {
-							pill := func(key, label string) core.Node {
-								on := func() bool { return m.HostFilter.Get() == key }
-								return core.View{
-									Role:    core.RoleButton,
-									OnPress: func(core.PressEvent) { m.HostFilter.Set(key) },
-									ClassFunc: func() string {
-										if on() {
-											return "h-[26px] px-3 rounded-full bg-gv-accent items-center justify-center"
-										}
-										return "h-[26px] px-3 rounded-full bg-gv-fill items-center justify-center"
-									},
-									Children: []core.Node{
-										core.Text{
-											StyleFunc: func() core.Style {
-												c := themeColor(cx, "gv-fg2")
-												if on() {
-													c = core.RGB(0xffffff)
-												}
-												return core.Style{FontSize: 12, FontWeight: 500, Color: c}
-											},
-											Content: label,
-										},
-									},
-								}
-							}
-							return []core.Node{
-								pill("all", "全部"),
-								pill("domain", "仅域名"),
-								pill("ip", "仅 IP"),
-								core.View{Class: "flex-1"},
-								core.Text{Class: "text-[11.5px] text-gv-fg3 tabular-nums", ContentFunc: func() string { return fmt.Sprintf("%d 项", len(m.FilteredBookmarks())) }},
-							}
-						}(),
-					},
-				},
-			},
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				if m.Filter.Get().Kind == FilterInbox {
-					return inboxListView(cx, m)
+				if r.FolderPath == "__inbox__" {
+					return core.View{
+						Class:     "flex-1 bg-gv-canvas",
+						StyleFunc: func() core.Style { return core.Style{Padding: core.Edges{Bottom: ui.TabBarInset(cx)}} },
+						Children:  []core.Node{inboxListView(cx, m)},
+					}
 				}
-				items := m.FilteredBookmarks()
+				all := m.AllBookmarks.Get()
+				cfg := m.Config.Get()
+				var baseItems []keptcore.BookmarkItem
+				switch r.FolderPath {
+				case "", "__all__":
+					for _, b := range all {
+						if !cfg.IsHiddenURL(b.URL) {
+							baseItems = append(baseItems, b)
+						}
+					}
+				case "__hidden__":
+					for _, b := range all {
+						if cfg.IsHiddenURL(b.URL) {
+							baseItems = append(baseItems, b)
+						}
+					}
+				default:
+					for _, b := range all {
+						if b.FolderPath == r.FolderPath || len(b.FolderPath) > len(r.FolderPath) && b.FolderPath[:len(r.FolderPath)+3] == r.FolderPath+" / " {
+							baseItems = append(baseItems, b)
+						}
+					}
+				}
+
+				si := scopeIdx.Get()
+				q := localQuery.Get()
+				var items []keptcore.BookmarkItem
+				for _, b := range baseItems {
+					isIP := keptcore.IsIPAddressURL(b.URL)
+					if si == 1 && isIP {
+						continue
+					}
+					if si == 2 && !isIP {
+						continue
+					}
+					if q != "" && !matchesSimple(b, q, m.Metadata.Get().Notes[b.URL]) {
+						continue
+					}
+					items = append(items, b)
+				}
+
 				if len(items) == 0 {
 					return listEmptyState(cx, m)
 				}
-				cfg := m.Config.Get()
 				var rows []core.Node
 				for _, item := range items {
 					b := item
 					isHidden := cfg.IsHiddenURL(b.URL)
 					rows = append(rows, core.View{
-						Role:    core.RoleButton,
-						Class:   "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill",
-						OnPress: func(core.PressEvent) { onOpen(b) },
+						Role:  core.RoleButton,
+						Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill",
+						OnPress: func(core.PressEvent) {
+							m.SelectedID.Set(b.ID)
+							nav.Push(mobileRoute{Kind: "detail", Title: b.Title, BookmarkID: b.ID})
+						},
 						Children: []core.Node{
 							siteBadge(m, b.Monogram(), b.URL, b.Host(), 36, isHidden),
 							core.View{
 								Class: "flex-1 gap-0.5 overflow-hidden",
 								Children: []core.Node{
-									core.Text{MaxLines: 1, Class: "text-[14.5px] font-semibold text-gv-fg", Content: b.Title},
+									core.Text{MaxLines: 1, Class: "text-[15px] font-medium text-gv-fg", Content: b.Title},
 									core.Text{MaxLines: 1, Class: "text-[12px] text-gv-fg2", Content: b.DisplaySubtitle()},
 								},
 							},
@@ -330,15 +259,60 @@ func mobileBookmarksListView(cx *core.Scope, m *AppModel, onOpen func(keptcore.B
 					})
 				}
 				return core.Scroll{
-					Class:    "flex-1",
-					Children: []core.Node{core.View{Class: "p-3", Children: []core.Node{card(rows...)}}},
+					Ref:   &scrollRef,
+					Class: "flex-1 bg-gv-canvas",
+					StyleFunc: func() core.Style {
+						return core.Style{Padding: core.Edges{Left: 14, Right: 14, Top: 10, Bottom: ui.TabBarInset(cx) + 16}}
+					},
+					Children: []core.Node{card(rows...)},
 				}
 			}),
 		},
 	}
+	_ = isRoot
+	return ui.NavPage(cx, page, header)
 }
 
-func mobileCategoriesView(cx *core.Scope, m *AppModel, openCategory func(SidebarFilter), openLogs func()) core.Node {
+func matchesSimple(b keptcore.BookmarkItem, q, note string) bool {
+	return containsFold(b.Title, q) || containsFold(b.URL, q) || containsFold(b.FolderPath, q) || containsFold(note, q)
+}
+
+func containsFold(s, sub string) bool {
+	if sub == "" {
+		return true
+	}
+	ls := []rune(toLowerASCII(s))
+	lq := []rune(toLowerASCII(sub))
+	if len(lq) > len(ls) {
+		return false
+	}
+	for i := 0; i <= len(ls)-len(lq); i++ {
+		ok := true
+		for j := range lq {
+			if ls[i+j] != lq[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func toLowerASCII(s string) string {
+	b := []byte(s)
+	for i := range b {
+		if b[i] >= 'A' && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]) base.NavPage {
+	var scrollRef core.Ref
 	catRow := func(label string, glyph func() *core.SVG, tint uint32, count func() int, onPress func()) core.Node {
 		return core.View{
 			Role:    core.RoleButton,
@@ -357,114 +331,164 @@ func mobileCategoriesView(cx *core.Scope, m *AppModel, openCategory func(Sidebar
 			},
 		}
 	}
-	return core.Scroll{
-		Class: "flex-1 bg-gv-canvas",
+	return ui.NavPage(cx, base.NavPage{
+		Title: "分类",
 		Children: []core.Node{
-			core.View{
-				Class: "p-4 gap-5",
-				Children: []core.Node{
-					sectionBlock("分类", card(
-						catRow("全部书签", lucide.LayoutGrid, 0x2f6fe4, m.VisibleCount, func() { openCategory(SidebarFilter{Kind: FilterAll}) }),
-						catRow("剪贴板收件箱", lucide.Inbox, 0x14a38b, func() int { return len(m.InboxEntries()) }, func() { openCategory(SidebarFilter{Kind: FilterInbox}) }),
-						catRow("最近添加", lucide.Sparkles, 0x2fb35a, m.RecentCount, func() { openCategory(SidebarFilter{Kind: FilterRecent}) }),
-						catRow("重复与整理", lucide.Copy, 0xf08a0a, func() int {
-							nodes := m.Nodes.Get()
-							return len(keptcore.BuildDuplicateGroups(nodes)) + len(keptcore.FindTrackingBookmarks(nodes)) + len(keptcore.FindEmptyFolders(nodes))
-						}, func() { openCategory(SidebarFilter{Kind: FilterDuplicates}) }),
-						catRow("已隐藏域名", lucide.EyeOff, 0x6b7a90, m.HiddenCount, func() { openCategory(SidebarFilter{Kind: FilterHidden}) }),
-						catRow("同步日志", lucide.FileText, 0x5c708a, func() int { return len(m.Metadata.Get().SyncLogs) }, openLogs),
-					)),
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						paths := m.FolderPaths.Get()
-						if len(paths) == 0 {
-							return sectionBlock("文件夹", card(
-								core.Text{Class: "text-[13px] text-gv-fg2 p-4", Content: "暂无文件夹，请先在设置中同步书签。"},
-							))
-						}
-						var rows []core.Node
-						for _, p := range paths {
-							path := p
-							rows = append(rows, core.View{
-								Role:    core.RoleButton,
-								Class:   "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill",
-								OnPress: func(core.PressEvent) { openCategory(SidebarFilter{Kind: FilterFolder, FolderPath: path}) },
-								Children: []core.Node{
-									iconColor(lucide.Folder(), 18, themeColor(cx, "gv-accent")),
-									core.Text{MaxLines: 1, Class: "flex-1 text-[14.5px] font-medium text-gv-fg", Content: leafFolderName(path)},
-									core.Text{MaxLines: 1, Class: "text-[11.5px] text-gv-fg3", Content: parentFolderPath(path)},
-									icon(lucide.ChevronRight(), 15, "text-gv-fg3"),
-								},
-							})
-						}
-						return sectionBlock(fmt.Sprintf("文件夹（%d）", len(paths)), card(rows...))
-					}),
+			core.Scroll{
+				Ref:   &scrollRef,
+				Class: "flex-1 bg-gv-canvas",
+				StyleFunc: func() core.Style {
+					return core.Style{Padding: core.Edges{Left: 14, Right: 14, Top: 10, Bottom: ui.TabBarInset(cx) + 16}}
 				},
-			},
-		},
-	}
-}
-
-func mobileDetailView(cx *core.Scope, m *AppModel, b keptcore.BookmarkItem, onDeleted func()) core.Node {
-	isHidden := m.Config.Get().IsHiddenURL(b.URL)
-	note := m.Metadata.Get().Notes[b.URL]
-	children := []core.Node{
-		core.View{
-			Class: "flex-row items-center gap-3.5",
-			Children: []core.Node{
-				siteBadge(m, b.Monogram(), b.URL, b.Host(), 52, isHidden),
-				core.View{
-					Class: "flex-1 gap-1",
-					Children: []core.Node{
-						core.Text{Class: "text-[18px] font-bold text-gv-fg", Content: b.Title},
-						core.Text{Class: "text-[12.5px] text-gv-fg2", Content: b.DisplayFolder()},
+				Children: []core.Node{
+					core.View{
+						Class: "gap-5",
+						Children: []core.Node{
+							sectionBlock("分类", card(
+								catRow("全部书签", lucide.LayoutGrid, 0x2f6fe4, m.VisibleCount, func() {
+									nav.Push(mobileRoute{Kind: "folder", Title: "全部书签", FolderPath: "__all__"})
+								}),
+								catRow("剪贴板收件箱", lucide.Inbox, 0x14a38b, func() int { return len(m.InboxEntries()) }, func() {
+									nav.Push(mobileRoute{Kind: "folder", Title: "剪贴板收件箱", FolderPath: "__inbox__"})
+								}),
+								catRow("重复与整理", lucide.Copy, 0xf08a0a, func() int {
+									nodes := m.Nodes.Get()
+									return len(keptcore.BuildDuplicateGroups(nodes)) + len(keptcore.FindTrackingBookmarks(nodes)) + len(keptcore.FindEmptyFolders(nodes))
+								}, func() {
+									nav.Push(mobileRoute{Kind: "cleanup", Title: "重复与整理"})
+								}),
+								catRow("已隐藏域名", lucide.EyeOff, 0x6b7a90, m.HiddenCount, func() {
+									nav.Push(mobileRoute{Kind: "folder", Title: "已隐藏域名", FolderPath: "__hidden__"})
+								}),
+								catRow("同步日志", lucide.FileText, 0x5c708a, func() int { return len(m.Metadata.Get().SyncLogs) }, func() {
+									nav.Push(mobileRoute{Kind: "logs", Title: "同步日志"})
+								}),
+							)),
+							core.Dynamic(func(cx *core.Scope) core.Node {
+								paths := m.FolderPaths.Get()
+								if len(paths) == 0 {
+									return sectionBlock("文件夹", card(
+										core.Text{Class: "text-[13px] text-gv-fg2 p-4", Content: "暂无文件夹，请先在「设置」中配置并同步。"},
+									))
+								}
+								var rows []core.Node
+								for _, p := range paths {
+									path := p
+									rows = append(rows, core.View{
+										Role:    core.RoleButton,
+										Class:   "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill",
+										OnPress: func(core.PressEvent) {
+											nav.Push(mobileRoute{Kind: "folder", Title: leafFolderName(path), FolderPath: path})
+										},
+										Children: []core.Node{
+											iconColor(lucide.Folder(), 18, themeColor(cx, "gv-accent")),
+											core.Text{MaxLines: 1, Class: "flex-1 text-[15px] font-medium text-gv-fg", Content: leafFolderName(path)},
+											core.Text{MaxLines: 1, Class: "text-[11.5px] text-gv-fg3", Content: parentFolderPath(path)},
+											icon(lucide.ChevronRight(), 15, "text-gv-fg3"),
+										},
+									})
+								}
+								return sectionBlock(fmt.Sprintf("文件夹（%d）", len(paths)), card(rows...))
+							}),
+						},
 					},
 				},
 			},
 		},
-		card(
-			core.View{
-				Class: "p-4 gap-1",
-				Children: []core.Node{
-					core.Text{Class: "text-[11.5px] font-medium text-gv-fg2", Content: "链接地址"},
-					core.Text{Class: "text-[14px] text-gv-accent", Selectable: core.SelectableOn, Content: b.URL},
-				},
-			},
-		),
-		core.View{
-			Class: "flex-row gap-2",
-			Children: []core.Node{
-				core.View{Class: "flex-1", Children: []core.Node{ui.Button{Text: "预览", Icon: lucide.Compass, Variant: ui.ButtonPrimary, OnPress: func() { m.OpenQuickPreview(b.URL, b.Title) }}}},
-				core.View{Class: "flex-1", Children: []core.Node{ui.Button{Text: "浏览器打开", Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, OnPress: func() { cx.OpenURL(b.URL, nil) }}}},
-			},
+	}, ui.NavHeader{Title: "分类", Scroll: &scrollRef})
+}
+
+func mobileDetailPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute], bookmarkID string) base.NavPage {
+	var scrollRef core.Ref
+	find := func() *keptcore.BookmarkItem {
+		for _, b := range m.AllBookmarks.Get() {
+			if b.ID == bookmarkID {
+				cp := b
+				return &cp
+			}
+		}
+		return nil
+	}
+	return ui.NavPage(cx, base.NavPage{
+		TitleFunc: func() string {
+			if b := find(); b != nil {
+				return b.Title
+			}
+			return "书签详情"
 		},
-		card(
-			core.View{Role: core.RoleButton, Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill", OnPress: func(core.PressEvent) {
-				cx.SetClipboard(b.URL); m.ToastInfo("已复制链接", b.URL)
-			}, Children: []core.Node{icon(lucide.Copy(), 16, "text-gv-fg2"), core.Text{Class: "text-[14.5px] text-gv-fg", Content: "复制链接"}}},
-			core.View{Role: core.RoleButton, Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill", OnPress: func(core.PressEvent) {
-				m.StartEdit(b)
-			}, Children: []core.Node{icon(lucide.Pencil(), 16, "text-gv-fg2"), core.Text{Class: "text-[14.5px] text-gv-fg", Content: "编辑书签"}}},
-			core.View{Role: core.RoleButton, Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill", OnPress: func(core.PressEvent) {
-				m.OpenMoveDialog(b)
-			}, Children: []core.Node{icon(lucide.Folder(), 16, "text-gv-fg2"), core.Text{Class: "text-[14.5px] text-gv-fg", Content: "移动到文件夹…"}}},
-			core.View{Role: core.RoleButton, Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill", OnPress: func(core.PressEvent) {
-				m.ToggleHiddenHost(b.URL)
-			}, Children: []core.Node{icon(lucide.EyeOff(), 16, "text-gv-fg2"), core.Text{Class: "text-[14.5px] text-gv-fg", Content: "隐藏 / 取消隐藏此域名"}}},
-		),
-	}
-	if note != "" {
-		children = append(children, sectionBlock("备注", card(
-			core.View{Class: "p-4", Children: []core.Node{core.Text{Class: "text-[13.5px] text-gv-fg", Content: note}}},
-		)))
-	}
-	children = append(children, ui.Button{Text: "删除书签", Icon: lucide.Trash, Variant: ui.ButtonDanger, OnPress: func() {
-		m.ConfirmDanger("删除书签", "确定删除「"+b.Title+"」？\n"+b.URL, "删除", func() {
-			m.deleteBookmarkNow(b)
-			onDeleted()
-		})
-	}})
-	return core.Scroll{
-		Class:    "flex-1 bg-gv-canvas",
-		Children: []core.Node{core.View{Class: "p-4 gap-4", Children: children}},
-	}
+		Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				b := find()
+				if b == nil {
+					return detailEmpty(cx, m)
+				}
+				isHidden := m.Config.Get().IsHiddenURL(b.URL)
+				note := m.Metadata.Get().Notes[b.URL]
+				children := []core.Node{
+					core.View{
+						Class: "flex-row items-center gap-3.5",
+						Children: []core.Node{
+							siteBadge(m, b.Monogram(), b.URL, b.Host(), 52, isHidden),
+							core.View{
+								Class: "flex-1 gap-1",
+								Children: []core.Node{
+									core.Text{Class: "text-[18px] font-bold text-gv-fg", Content: b.Title},
+									core.Text{Class: "text-[12.5px] text-gv-fg2", Content: b.DisplayFolder()},
+								},
+							},
+						},
+					},
+					card(
+						core.View{
+							Class: "p-4 gap-1",
+							Children: []core.Node{
+								core.Text{Class: "text-[11.5px] font-medium text-gv-fg2", Content: "链接地址"},
+								core.Text{Class: "text-[14px] text-gv-accent", Selectable: core.SelectableOn, Content: b.URL},
+							},
+						},
+					),
+					core.View{
+						Class: "flex-row gap-2",
+						Children: []core.Node{
+							core.View{Class: "flex-1", Children: []core.Node{ui.Button{Text: "预览", Icon: lucide.Compass, Variant: ui.ButtonPrimary, OnPress: func() { m.OpenQuickPreview(b.URL, b.Title) }}}},
+							core.View{Class: "flex-1", Children: []core.Node{ui.Button{Text: "浏览器打开", Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, OnPress: func() { cx.OpenURL(b.URL, nil) }}}},
+						},
+					},
+					card(
+						core.View{Role: core.RoleButton, Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill", OnPress: func(core.PressEvent) {
+							cx.SetClipboard(b.URL); m.ToastInfo("已复制链接", b.URL)
+						}, Children: []core.Node{icon(lucide.Copy(), 16, "text-gv-fg2"), core.Text{Class: "text-[15px] text-gv-fg", Content: "复制链接"}}},
+						core.View{Role: core.RoleButton, Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill", OnPress: func(core.PressEvent) {
+							m.StartEdit(*b)
+						}, Children: []core.Node{icon(lucide.Pencil(), 16, "text-gv-fg2"), core.Text{Class: "text-[15px] text-gv-fg", Content: "编辑书签"}}},
+						core.View{Role: core.RoleButton, Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill", OnPress: func(core.PressEvent) {
+							m.OpenMoveDialog(*b)
+						}, Children: []core.Node{icon(lucide.Folder(), 16, "text-gv-fg2"), core.Text{Class: "text-[15px] text-gv-fg", Content: "移动到文件夹…"}}},
+						core.View{Role: core.RoleButton, Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill", OnPress: func(core.PressEvent) {
+							m.ToggleHiddenHost(b.URL)
+						}, Children: []core.Node{icon(lucide.EyeOff(), 16, "text-gv-fg2"), core.Text{Class: "text-[15px] text-gv-fg", Content: "隐藏 / 取消隐藏此域名"}}},
+					),
+				}
+				if note != "" {
+					children = append(children, sectionBlock("备注", card(
+						core.View{Class: "p-4", Children: []core.Node{core.Text{Class: "text-[14px] text-gv-fg", Content: note}}},
+					)))
+				}
+				children = append(children, ui.Button{Text: "删除书签", Icon: lucide.Trash, Variant: ui.ButtonDanger, OnPress: func() {
+					m.ConfirmDanger("删除书签", "确定删除「"+b.Title+"」？\n"+b.URL, "删除", func() {
+						m.deleteBookmarkNow(*b)
+						nav.Pop(1)
+					})
+				}})
+				return core.Scroll{
+					Ref:   &scrollRef,
+					Class: "flex-1 bg-gv-canvas",
+					StyleFunc: func() core.Style {
+						return core.Style{Padding: core.Edges{Left: 14, Right: 14, Top: 12, Bottom: ui.TabBarInset(cx) + 20}}
+					},
+					Children: []core.Node{core.View{Class: "gap-4", Children: children}},
+				}
+			}),
+		},
+	}, ui.NavHeader{Scroll: &scrollRef})
 }

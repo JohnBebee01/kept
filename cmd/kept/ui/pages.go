@@ -15,11 +15,16 @@ import (
 )
 
 func cleanupHealthView(cx *core.Scope, m *AppModel) core.Node {
+	isMobile := cx.Env().OS() == core.OSIOS
+	padClass := "w-full max-w-[700px] self-center px-7 pt-6 pb-10 gap-5"
+	if isMobile {
+		padClass = "w-full px-4 pt-4 pb-8 gap-4"
+	}
 	return core.Scroll{
 		Class: "flex-1 bg-gv-canvas",
 		Children: []core.Node{
 			core.View{
-				Class: "w-full max-w-[700px] self-center px-7 pt-6 pb-10 gap-5",
+				Class: padClass,
 				Children: []core.Node{
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						nodes := m.Nodes.Get()
@@ -35,7 +40,7 @@ func cleanupHealthView(cx *core.Scope, m *AppModel) core.Node {
 						// Summary row
 						blocks = append(blocks, sectionBlock("数据体检概览", card(
 							core.View{
-								Class: "flex-row items-center gap-6 px-4 py-3.5",
+								Class: "flex-row flex-wrap items-center gap-4 px-4 py-3.5",
 								Children: []core.Node{
 									statMini("书签总数", fmt.Sprintf("%d", keptcore.CountBookmarks(nodes))),
 									statMini("完全重复", fmt.Sprintf("%d 组", len(groups))),
@@ -485,142 +490,168 @@ func deadLinkCheckerSection(cx *core.Scope, m *AppModel) core.Node {
 }
 
 func versionsView(cx *core.Scope, m *AppModel) core.Node {
+	isMobile := cx.Env().OS() == core.OSIOS
+	diffCard := func(cx *core.Scope) core.Node {
+		diff := m.DiffData.Get()
+		if diff == nil {
+			if isMobile {
+				return nil
+			}
+			return core.View{
+				Class: "flex-1 items-center justify-center gap-2",
+				Children: []core.Node{
+					icon(lucide.GitCompareArrows(), 28, "text-gv-fg3"),
+					core.Text{Class: "text-[12.5px] text-gv-fg2", Content: "点击任意版本的「对比」查看差异"},
+				},
+			}
+		}
+		var sections []core.Node
+		sections = append(sections,
+			core.Text{Class: "text-[15px] font-bold text-gv-fg", Content: "差异对比"},
+			core.Text{Class: "text-[11.5px] text-gv-fg2", Content: m.DiffLabel.Get()},
+			core.Text{Class: "text-[12.5px] font-semibold text-gv-accent", Content: diff.Summary()},
+		)
+		for _, item := range diff.Added {
+			sections = append(sections, diffRow("+", item.Title, item.URL, core.RGBA(0x1e9e5a, 0.12), core.RGB(0x1e9e5a)))
+		}
+		for _, item := range diff.Removed {
+			sections = append(sections, diffRow("−", item.Title, item.URL, core.RGBA(0xd93025, 0.12), core.RGB(0xd93025)))
+		}
+		for _, item := range diff.Moved {
+			sections = append(sections, diffRow("↻", item.Title, item.FromFolder+" → "+item.ToFolder, core.RGBA(0xf08a0a, 0.12), core.RGB(0xb86e00)))
+		}
+		if isMobile {
+			return sectionBlock("差异对比", card(core.View{Class: "p-3.5 gap-2", Children: sections}))
+		}
+		return core.Scroll{Class: "flex-1", Children: []core.Node{core.View{Class: "gap-2", Children: sections}}}
+	}
+
+	mainList := func(cx *core.Scope) core.Node {
+		padClass := "p-6 gap-5"
+		if isMobile {
+			padClass = "p-4 gap-4"
+		}
+		actions := core.View{
+			Class: "flex-row flex-wrap items-center gap-2",
+			Children: []core.Node{
+				ui.Button{Text: "创建本地快照", Icon: lucide.Plus, Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
+					m.CreateLocalSnapshot("手动快照 "+time.Now().Format("01-02 15:04"), false)
+				}},
+				ui.Button{Text: "刷新远端", Icon: lucide.RefreshCw, Variant: ui.ButtonSecondary, Size: ui.SizeSmall, Busy: m.VersionsBusy.Get, OnPress: m.RefreshRemoteVersions},
+			},
+		}
+		var header core.Node = actions
+		if !isMobile {
+			header = core.View{
+				Class: "flex-row items-center justify-between gap-2",
+				Children: []core.Node{
+					core.View{
+						Class: "flex-1 gap-0.5",
+						Children: []core.Node{
+							core.Text{Class: "text-[20px] font-bold text-gv-fg", Content: "版本历史"},
+							core.Text{Class: "text-[12px] text-gv-fg2", Content: "兼容 GistBookmarkSync WebDAV versions/index.json，并自动保存本地安全快照"},
+						},
+					},
+					actions,
+				},
+			}
+		}
+
+		blocks := []core.Node{
+			header,
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				versions := m.RemoteVersions.Get()
+				var rows []core.Node
+				if m.Config.Get().SyncProvider != keptcore.ProviderWebDAV {
+					rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "当前为 GitHub Gist 模式，远端历史版本仅在 WebDAV 模式下可用。"})
+				} else if len(versions) == 0 {
+					rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "暂无远端版本记录，推送一次后会自动创建版本快照。"})
+				} else {
+					for _, v := range versions {
+						entry := v
+						ts := entry.Timestamp
+						if t := entry.ParsedTime(); !t.IsZero() {
+							ts = t.Local().Format("2006-01-02 15:04")
+						}
+						sub := ts
+						if entry.Count > 0 {
+							sub = fmt.Sprintf("%s · %d 条书签", ts, entry.Count)
+						}
+						rows = append(rows, core.View{
+							Class: "flex-row items-center gap-3 px-4 py-3",
+							Children: []core.Node{
+								categoryBadge(lucide.ArchiveRestore, 0x8860c5, 28),
+								core.View{
+									Class: "flex-1 gap-0.5 overflow-hidden",
+									Children: []core.Node{
+										core.Text{Class: "text-[13px] font-semibold text-gv-fg", Content: fmt.Sprintf("版本 #%d", entry.DisplaySeq())},
+										core.Text{MaxLines: 1, Class: "text-[11.5px] text-gv-fg2", Content: sub},
+									},
+								},
+								ui.Button{Text: "对比", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.InspectRemoteVersion(entry) }},
+								ui.Button{Text: "恢复", Variant: ui.ButtonPrimary, Size: ui.SizeSmall, OnPress: func() { m.RestoreRemoteVersion(entry) }},
+								ui.Button{Icon: lucide.Trash, Label: "删除", Variant: ui.ButtonGhost, Side: 26, IconSize: 13,
+									Tint: func() core.Color { return themeColor(cx, "gv-danger") }, OnPress: func() { m.DeleteRemoteVersion(entry) }},
+							},
+						})
+					}
+				}
+				return sectionBlock(fmt.Sprintf("WebDAV 远端版本（%d）", len(versions)), card(rows...))
+			}),
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				snaps := m.Metadata.Get().LocalSnapshots
+				var rows []core.Node
+				if len(snaps) == 0 {
+					rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "合并或恢复版本前，系统会自动生成本地回滚快照。"})
+				} else {
+					for _, s := range snaps {
+						snap := s
+						rows = append(rows, core.View{
+							Class: "flex-row items-center gap-3 px-4 py-3",
+							Children: []core.Node{
+								categoryBadge(lucide.HardDrive, 0x5c708a, 28),
+								core.View{
+									Class: "flex-1 gap-0.5 overflow-hidden",
+									Children: []core.Node{
+										core.Text{MaxLines: 1, Class: "text-[13px] font-semibold text-gv-fg", Content: snap.Label},
+										core.Text{MaxLines: 1, Class: "text-[11.5px] text-gv-fg2", Content: fmt.Sprintf("%s · %d 条书签", snap.CreatedAt.Local().Format("2006-01-02 15:04"), snap.Count)},
+									},
+								},
+								ui.Button{Text: "对比", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.ShowDiff("本地快照："+snap.Label, snap.Nodes) }},
+								ui.Button{Text: "恢复", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.RestoreLocalSnapshot(snap) }},
+								ui.Button{Icon: lucide.Trash, Label: "删除", Variant: ui.ButtonGhost, Side: 26, IconSize: 13,
+									Tint: func() core.Color { return themeColor(cx, "gv-danger") }, OnPress: func() { m.DeleteLocalSnapshot(snap.ID) }},
+							},
+						})
+					}
+				}
+				return sectionBlock(fmt.Sprintf("本地安全快照（%d）", len(snaps)), card(rows...))
+			}),
+		}
+		if isMobile {
+			blocks = append(blocks, core.Dynamic(diffCard))
+		}
+		return core.Scroll{
+			Class:    "flex-1",
+			Children: []core.Node{core.View{Class: padClass, Children: blocks}},
+		}
+	}
+
+	if isMobile {
+		return core.View{
+			Class:    "flex-1 bg-gv-canvas overflow-hidden",
+			Children: []core.Node{mainList(cx)},
+		}
+	}
 	return core.View{
 		Class: "flex-1 flex-row bg-gv-canvas overflow-hidden",
 		Children: []core.Node{
-			core.Scroll{
-				Class: "flex-1",
-				Children: []core.Node{
-					core.View{
-						Class: "p-6 gap-5",
-						Children: []core.Node{
-							core.View{
-								Class: "flex-row items-center justify-between",
-								Children: []core.Node{
-									core.View{
-										Class: "gap-0.5",
-										Children: []core.Node{
-											core.Text{Class: "text-[20px] font-bold text-gv-fg", Content: "版本历史"},
-											core.Text{Class: "text-[12px] text-gv-fg2", Content: "兼容 GistBookmarkSync WebDAV versions/index.json，并自动保存本地安全快照"},
-										},
-									},
-									core.View{
-										Class: "flex-row items-center gap-2",
-										Children: []core.Node{
-											ui.Button{Text: "创建本地快照", Icon: lucide.Plus, Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
-												m.CreateLocalSnapshot("手动快照 "+time.Now().Format("01-02 15:04"), false)
-											}},
-											ui.Button{Text: "刷新远端", Icon: lucide.RefreshCw, Variant: ui.ButtonSecondary, Size: ui.SizeSmall, Busy: m.VersionsBusy.Get, OnPress: m.RefreshRemoteVersions},
-										},
-									},
-								},
-							},
-							core.Dynamic(func(cx *core.Scope) core.Node {
-								versions := m.RemoteVersions.Get()
-								var rows []core.Node
-								if m.Config.Get().SyncProvider != keptcore.ProviderWebDAV {
-									rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "当前为 GitHub Gist 模式，远端版本历史仅在 WebDAV 模式下可用。"})
-								} else if len(versions) == 0 {
-									rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "暂无远端版本记录，推送一次后会自动创建版本快照。"})
-								} else {
-									for _, v := range versions {
-										entry := v
-										ts := entry.Timestamp
-										if t := entry.ParsedTime(); !t.IsZero() {
-											ts = t.Local().Format("2006-01-02 15:04")
-										}
-										sub := ts
-										if entry.Count > 0 {
-											sub = fmt.Sprintf("%s · %d 条书签", ts, entry.Count)
-										}
-										rows = append(rows, core.View{
-											Class: "flex-row items-center gap-3 px-4 py-3",
-											Children: []core.Node{
-												categoryBadge(lucide.ArchiveRestore, 0x8860c5, 28),
-												core.View{
-													Class: "flex-1 gap-0.5",
-													Children: []core.Node{
-														core.Text{Class: "text-[13px] font-semibold text-gv-fg", Content: fmt.Sprintf("版本 #%d", entry.DisplaySeq())},
-														core.Text{Class: "text-[11.5px] text-gv-fg2", Content: sub},
-													},
-												},
-												ui.Button{Text: "对比", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.InspectRemoteVersion(entry) }},
-												ui.Button{Text: "恢复", Variant: ui.ButtonPrimary, Size: ui.SizeSmall, OnPress: func() { m.RestoreRemoteVersion(entry) }},
-												ui.Button{Icon: lucide.Trash, Label: "删除", Variant: ui.ButtonGhost, Side: 26, IconSize: 13,
-													Tint: func() core.Color { return themeColor(cx, "gv-danger") }, OnPress: func() { m.DeleteRemoteVersion(entry) }},
-											},
-										})
-									}
-								}
-								return sectionBlock(fmt.Sprintf("WebDAV 远端版本（%d）", len(versions)), card(rows...))
-							}),
-							core.Dynamic(func(cx *core.Scope) core.Node {
-								snaps := m.Metadata.Get().LocalSnapshots
-								var rows []core.Node
-								if len(snaps) == 0 {
-									rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "合并或恢复版本前，系统会自动生成本地回滚快照。"})
-								} else {
-									for _, s := range snaps {
-										snap := s
-										rows = append(rows, core.View{
-											Class: "flex-row items-center gap-3 px-4 py-3",
-											Children: []core.Node{
-												categoryBadge(lucide.HardDrive, 0x5c708a, 28),
-												core.View{
-													Class: "flex-1 gap-0.5",
-													Children: []core.Node{
-														core.Text{Class: "text-[13px] font-semibold text-gv-fg", Content: snap.Label},
-														core.Text{Class: "text-[11.5px] text-gv-fg2", Content: fmt.Sprintf("%s · %d 条书签", snap.CreatedAt.Local().Format("2006-01-02 15:04"), snap.Count)},
-													},
-												},
-												ui.Button{Text: "对比", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.ShowDiff("本地快照："+snap.Label, snap.Nodes) }},
-												ui.Button{Text: "恢复", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.RestoreLocalSnapshot(snap) }},
-												ui.Button{Icon: lucide.Trash, Label: "删除", Variant: ui.ButtonGhost, Side: 26, IconSize: 13,
-													Tint: func() core.Color { return themeColor(cx, "gv-danger") }, OnPress: func() { m.DeleteLocalSnapshot(snap.ID) }},
-											},
-										})
-									}
-								}
-								return sectionBlock(fmt.Sprintf("本地安全快照（%d）", len(snaps)), card(rows...))
-							}),
-						},
-					},
-				},
-			},
+			mainList(cx),
 			core.View{Class: "w-px bg-gv-line"},
 			core.View{
-				Class: "bg-gv-list p-5 gap-3",
-				Style: core.Style{Width: core.Pt(330), FlexShrink: core.NoShrink},
-				Children: []core.Node{
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						diff := m.DiffData.Get()
-						if diff == nil {
-							return core.View{
-								Class: "flex-1 items-center justify-center gap-2",
-								Children: []core.Node{
-									icon(lucide.GitCompareArrows(), 28, "text-gv-fg3"),
-									core.Text{Class: "text-[12.5px] text-gv-fg2", Content: "点击任意版本的「对比」查看差异"},
-								},
-							}
-						}
-						var sections []core.Node
-						sections = append(sections,
-							core.Text{Class: "text-[15px] font-bold text-gv-fg", Content: "差异对比"},
-							core.Text{Class: "text-[11.5px] text-gv-fg2", Content: m.DiffLabel.Get()},
-							core.Text{Class: "text-[12.5px] font-semibold text-gv-accent", Content: diff.Summary()},
-						)
-						for _, item := range diff.Added {
-							sections = append(sections, diffRow("+", item.Title, item.URL, core.RGBA(0x1e9e5a, 0.12), core.RGB(0x1e9e5a)))
-						}
-						for _, item := range diff.Removed {
-							sections = append(sections, diffRow("−", item.Title, item.URL, core.RGBA(0xd93025, 0.12), core.RGB(0xd93025)))
-						}
-						for _, item := range diff.Moved {
-							sections = append(sections, diffRow("↻", item.Title, item.FromFolder+" → "+item.ToFolder, core.RGBA(0xf08a0a, 0.12), core.RGB(0xb86e00)))
-						}
-						return core.Scroll{Class: "flex-1", Children: []core.Node{core.View{Class: "gap-2", Children: sections}}}
-					}),
-				},
+				Class:    "bg-gv-list p-5 gap-3",
+				Style:    core.Style{Width: core.Pt(330), FlexShrink: core.NoShrink},
+				Children: []core.Node{core.Dynamic(diffCard)},
 			},
 		},
 	}
@@ -709,10 +740,15 @@ func syncLogView(cx *core.Scope, m *AppModel) core.Node {
 		Class: "flex-1 bg-gv-canvas",
 		Children: []core.Node{
 			core.View{
-				Class: "w-full max-w-[660px] self-center px-7 pt-5 pb-10 gap-4",
+				Class: func() string {
+					if cx.Env().OS() == core.OSIOS {
+						return "w-full px-4 pt-4 pb-8 gap-4"
+					}
+					return "w-full max-w-[660px] self-center px-7 pt-5 pb-10 gap-4"
+				}(),
 				Children: []core.Node{
 					core.View{
-						Class: "flex-row items-center justify-between gap-2",
+						Class: "flex-row flex-wrap items-center justify-between gap-2",
 						Children: []core.Node{
 							core.View{
 								Class: "flex-row items-center gap-2",
@@ -833,7 +869,12 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 		Class: "flex-1 bg-gv-canvas",
 		Children: []core.Node{
 			core.View{
-				Class: "w-full max-w-[660px] self-center px-7 pt-6 pb-10 gap-6",
+				Class: func() string {
+					if cx.Env().OS() == core.OSIOS {
+						return "w-full px-4 pt-4 pb-8 gap-5"
+					}
+					return "w-full max-w-[660px] self-center px-7 pt-6 pb-10 gap-6"
+				}(),
 				Children: []core.Node{
 					core.Text{Class: "text-[22px] font-bold text-gv-fg", Content: "设置"},
 					sectionBlock("外观、图标与快捷键", card(
