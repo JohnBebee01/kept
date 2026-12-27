@@ -2,6 +2,9 @@ name: Kept
 id: dev.local.kept
 version: 1.0.0
 
+release:
+  github: JohnBebee01/kept
+
 dev:
   target: native
 

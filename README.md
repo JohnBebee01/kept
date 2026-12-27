@@ -1,35 +1,77 @@
-# Kept
+<p align="center">
+  <img src="cmd/kept/assets/Icon.png" width="96" height="96" alt="Kept icon">
+</p>
 
-原生跨平台书签与版本管理桌面客户端，基于 **Go 1.27 + [NSGo v0.7.0](https://github.com/nsgo-dev/nsgo)** 构建（零 CGO）。UI 视觉与架构直接参考 [txchen/govault](https://github.com/txchen/govault)，同步与版本协议完全兼容 [demon471/GistBookmarkSync](https://github.com/demon471/GistBookmarkSync)。
+<h1 align="center">Kept</h1>
 
-## 快速开始
+<p align="center">
+  A small, fast, native bookmark & version manager compatible with <a href="https://github.com/demon471/GistBookmarkSync">GistBookmarkSync</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/JohnBebee01/kept/releases/latest"><img src="https://img.shields.io/github/v/release/JohnBebee01/kept?label=release" alt="Latest release"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/JohnBebee01/kept" alt="Go version"></a>
+  <img src="https://img.shields.io/badge/CGO-zero-2ea44f" alt="Zero CGO">
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20iOS-0a84ff" alt="macOS and iOS">
+  <a href="https://github.com/JohnBebee01/kept/actions"><img src="https://img.shields.io/github/actions/workflow/status/JohnBebee01/kept/build.yml?label=build" alt="Build status"></a>
+</p>
+
+<p align="center">
+  Built with <a href="https://nsgo.dev">NSGo v0.7.0</a> · UI inspired by <a href="https://github.com/txchen/govault">GoVault</a>
+</p>
+
+---
+
+## 下载与链接
+
+- **最新版本下载**：[GitHub Releases](https://github.com/JohnBebee01/kept/releases/latest)（含 `macOS arm64 .dmg` 与 `iOS .ipa`）
+- **自动构建流水线**：[GitHub Actions](https://github.com/JohnBebee01/kept/actions)
+- **问题反馈**：[GitHub Issues](https://github.com/JohnBebee01/kept/issues)
+- **设计文档**：[DESIGN.md](DESIGN.md)
+- **相关项目**：[GoVault](https://github.com/txchen/govault) · [GistBookmarkSync](https://github.com/demon471/GistBookmarkSync) · [NSGo](https://github.com/nsgo-dev/nsgo)
+
+---
+
+## 核心特性
+
+- **原生三栏界面**：参考 GoVault 的浅色 / 深色 / 跟随系统主题、彩色圆角分类徽章、可拖拽分栏、官方 `ui.Menu` / `ui.ContextMenu` 与 `ui.AlertDialog` 二次确认。
+- **GistBookmarkSync 双向兼容**：支持 **WebDAV**（`gist-bookmark-sync/bookmarks.json` + `versions/index.json` + `bookmark-N.json`）与 **GitHub Gist**，自动识别 `GZIP:`、原始 gzip 与明文 JSON，支持**随行同步**（主源推送后自动镜像至备用源）。
+- **剪贴板 → 内置 WebKit 预览 → 确认收藏**：后台轻量监听 `ClipboardChangeCount`，通过 Toast 或全局热键 `⌘⇧B` 直接打开大窗 `WKWebView` 预览，确认后一键入库。
+- **统一书签弹窗**：`新建书签`（`⌘N`）、`快速收藏` 与 `编辑` 共用同一弹窗，内置零闪烁可搜索层级树文件夹选择器、自动抓标题与重复链接提示。
+- **Favicon 按域名缓存**：4 并发后台抓取 + 内存 LRU + 磁盘缓存，按域名独立刷新不闪烁。
+- **重复与整理 / 失效检测**：支持完全重复分组去重、追踪参数净化、空目录清理、全部 IP 过滤与**按域名/按链接**双模式失效检测。
+- **应用内检查更新**：基于 NSGo `updater`，支持在 **设置 → 关于与更新** 或顶部菜单栏直接检查 `JohnBebee01/kept` 最新版本。
+
+---
+
+## 开发与打包
 
 ```bash
-# 运行核心单元测试（压缩、合并、Diff、Mock WebDAV、配置校验）
-go test -v ./internal/markcore/...
+# 运行核心单元测试
+go test -v ./internal/keptcore/...
 
-# 开发模式运行
+# 开发运行
 go run ./cmd/kept
 
-# 使用 NSGo 打包原生 macOS .app
+# 打包 macOS arm64 (.app + .dmg)
 go tool nsgo build -target macos_arm64 ./cmd/kept
 
-# 打包 iOS .ipa（需先安装 Xcode 以提供 iphoneos SDK）
+# 打包 iOS .ipa（本地需安装 Xcode；否则直接推 v* tag 由 GitHub Actions 云端打包）
 ./scripts/build-ipa.sh
 ```
 
-## 首次使用
+### 通过 Git Tag 自动发版
 
-1. 启动 Kept → 左侧栏点击「设置」。
-2. 点击「导入配置 JSON…」（若 `~/Downloads/bookmark-sync-config.json` 存在，可直接点击「从下载目录导入」）。
-3. 点击「测试连接」→「立即拉取」。
+```bash
+git tag v1.0.1
+git push origin v1.0.1
+```
 
-> 同步凭据仅保存在本机应用数据目录 `config.json`（权限 `0600`），绝不写入源码仓库。
+GitHub Actions（`macos-15`）会自动运行测试、编译 `Kept-v1.0.1-macos-arm64.dmg` 与 `Kept-v1.0.1-ios.ipa` 并发布到 [Releases](https://github.com/JohnBebee01/kept/releases)。
 
-## 核心功能
+---
 
-- **GoVault 同款三栏原生 UI**：精确复刻 `gv-sidebar` / `gv-list` / `gv-canvas` / `gv-card` 配色体系、深浅色切换、彩色圆角分类图标、首字母徽章与可拖拽分栏。
-- **内置 WebKit 预览（`core.WebView`）**：详情页内嵌预览 + 独立大窗预览（`⌘P`），支持前进/后退/刷新/复制/默认浏览器打开，大窗预览中可一键「收藏此页」。
-- **剪贴板监听与快速收藏**：轻量监听 `ClipboardChangeCount`、后台抓网页 `<title>`、按同域名智能推荐目标文件夹，支持全局热键 **`⌘⇧B`**、菜单栏图标、列表提示条和撤销 Toast。
-- **版本管理与 Diff**：兼容 WebDAV `gist-bookmark-sync/versions/index.json` 和 `bookmark-N.json`，同时提供本地安全快照、可视化 `+ / - / ↻` 差异对比与恢复前自动备份。
-- **GistBookmarkSync 双向兼容**：自动识别 `GZIP:<base64>`、原始 gzip (`0x1F 0x8B`) 与明文 JSON，SHA-256 哈希去重跳过无变更上传。
+## 首次使用与隐私
+
+1. 启动 `Kept` → 左侧 **设置** → 点击 **导入配置 JSON…**（兼容 `bookmark-sync-config.json`）。
+2. 所有凭据仅保存在本机 `~/Library/Application Support/dev.local.kept/config.json`（权限 `0600`），**不会写入代码仓库**。

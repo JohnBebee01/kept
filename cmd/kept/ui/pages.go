@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/nsgo-dev/nsgo/updater"
 	"kept/internal/keptcore"
 )
 
@@ -134,6 +135,14 @@ func cleanupHealthView(cx *core.Scope, m *AppModel) core.Node {
 												core.Text{MaxLines: 1, Class: "text-[11px] text-gv-fg2", Content: fmt.Sprintf("%s · %d 字", b.DisplayFolder(), len([]rune(b.Title)))},
 											},
 										},
+										ui.Button{Icon: lucide.Compass, Label: "预览网页", Variant: ui.ButtonGhost, Side: 26, IconSize: 14,
+											Tint: func() core.Color { return themeColor(cx, "gv-fg2") }, OnPress: func() {
+												m.OpenQuickPreview(b.URL, b.Title)
+											}},
+										ui.Button{Icon: lucide.FolderOpen, Label: "定位到文件夹", Variant: ui.ButtonGhost, Side: 26, IconSize: 14,
+											Tint: func() core.Color { return themeColor(cx, "gv-fg2") }, OnPress: func() {
+												m.RevealBookmarkInFolder(b)
+											}},
 										ui.Button{Text: "编辑", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
 											m.StartEdit(b)
 										}},
@@ -635,23 +644,59 @@ func diffRow(prefix, title, sub string, bg, fg core.Color) core.Node {
 }
 
 func syncLogView(cx *core.Scope, m *AppModel) core.Node {
-	filterChip := func(key, label string) core.Node {
-		active := func() bool { return m.LogFilter.Get() == key }
+	statusChip := func(key, label string, dotColor core.Color) core.Node {
+		active := func() bool { return m.LogStatusFilter.Get() == key }
+		inner := []core.Node{}
+		if key != "all" {
+			inner = append(inner, core.View{
+				StyleFunc: func() core.Style {
+					c := dotColor
+					if active() {
+						c = core.RGB(0xffffff)
+					}
+					return core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: c}
+				},
+			})
+		}
+		inner = append(inner, core.Text{
+			StyleFunc: func() core.Style {
+				c := themeColor(cx, "gv-fg2")
+				if active() {
+					c = core.RGB(0xffffff)
+				}
+				return core.Style{FontSize: 12, FontWeight: 500, Color: c}
+			},
+			Content: label,
+		})
 		return core.View{
 			Role:    core.RoleButton,
-			OnPress: func(core.PressEvent) { m.LogFilter.Set(key) },
+			OnPress: func(core.PressEvent) { m.LogStatusFilter.Set(key) },
 			ClassFunc: func() string {
 				if active() {
-					return "h-[26px] px-3 rounded-full bg-gv-accent items-center justify-center"
+					return "flex-row items-center gap-1.5 h-[26px] px-3 rounded-full bg-gv-accent"
 				}
-				return "h-[26px] px-3 rounded-full bg-gv-fill hover:bg-gv-fill-strong items-center justify-center"
+				return "flex-row items-center gap-1.5 h-[26px] px-3 rounded-full bg-gv-fill hover:bg-gv-fill-strong"
+			},
+			Children: inner,
+		}
+	}
+	providerChip := func(key, label string) core.Node {
+		active := func() bool { return m.LogProviderFilter.Get() == key }
+		return core.View{
+			Role:    core.RoleButton,
+			OnPress: func(core.PressEvent) { m.LogProviderFilter.Set(key) },
+			ClassFunc: func() string {
+				if active() {
+					return "h-[26px] px-3 rounded-full bg-gv-fg items-center justify-center"
+				}
+				return "h-[26px] px-3 rounded-full bg-gv-fill border border-gv-line hover:bg-gv-fill-strong items-center justify-center"
 			},
 			Children: []core.Node{
 				core.Text{
 					StyleFunc: func() core.Style {
 						c := themeColor(cx, "gv-fg2")
 						if active() {
-							c = core.RGB(0xffffff)
+							c = themeColor(cx, "gv-canvas")
 						}
 						return core.Style{FontSize: 12, FontWeight: 500, Color: c}
 					},
@@ -670,13 +715,25 @@ func syncLogView(cx *core.Scope, m *AppModel) core.Node {
 						Class: "flex-row items-center justify-between gap-2",
 						Children: []core.Node{
 							core.View{
-								Class: "flex-row items-center gap-1.5",
+								Class: "flex-row items-center gap-2",
 								Children: []core.Node{
-									filterChip("all", "全部"),
-									filterChip("ok", "成功"),
-									filterChip("error", "失败"),
-									filterChip("webdav", "WebDAV"),
-									filterChip("gist", "Gist"),
+									core.View{
+										Class: "flex-row items-center gap-1",
+										Children: []core.Node{
+											statusChip("all", "全部", themeColor(cx, "gv-fg3")),
+											statusChip("ok", "成功", themeColor(cx, "gv-success")),
+											statusChip("error", "失败", themeColor(cx, "gv-danger")),
+										},
+									},
+									core.View{Class: "w-px h-[18px] bg-gv-line"},
+									core.View{
+										Class: "flex-row items-center gap-1",
+										Children: []core.Node{
+											providerChip("all", "全部源"),
+											providerChip("webdav", "WebDAV"),
+											providerChip("gist", "Gist"),
+										},
+									},
 								},
 							},
 							ui.Button{Text: "清空日志", Icon: lucide.Trash, Variant: ui.ButtonDanger, Size: ui.SizeSmall, OnPress: func() {
@@ -693,26 +750,21 @@ func syncLogView(cx *core.Scope, m *AppModel) core.Node {
 						},
 					},
 					core.Dynamic(func(cx *core.Scope) core.Node {
-						f := m.LogFilter.Get()
+						sf := m.LogStatusFilter.Get()
+						pf := m.LogProviderFilter.Get()
 						var filtered []keptcore.SyncLogEntry
 						for _, l := range m.Metadata.Get().SyncLogs {
-							switch f {
-							case "ok":
-								if l.Status != "ok" {
-									continue
-								}
-							case "error":
-								if l.Status == "ok" {
-									continue
-								}
-							case "webdav":
-								if l.Provider != keptcore.ProviderWebDAV {
-									continue
-								}
-							case "gist":
-								if l.Provider != keptcore.ProviderGist {
-									continue
-								}
+							if sf == "ok" && l.Status != "ok" {
+								continue
+							}
+							if sf == "error" && l.Status == "ok" {
+								continue
+							}
+							if pf == "webdav" && l.Provider != keptcore.ProviderWebDAV {
+								continue
+							}
+							if pf == "gist" && l.Provider != keptcore.ProviderGist {
+								continue
 							}
 							filtered = append(filtered, l)
 						}
@@ -964,6 +1016,15 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 								})
 							},
 						}),
+						settingsRow("随行同步（镜像备份到备用源）", "主源推送成功后，若备用源已配置则自动同步备份", ui.Switch{
+							Checked: func() bool { return m.Config.Get().AdvancedConcurrentSync },
+							OnChange: func(on bool) {
+								cfg := m.Config.Get()
+								cfg.AdvancedConcurrentSync = on
+								m.Config.Set(cfg)
+								m.PersistConfig()
+							},
+						}),
 						core.View{
 							Class: "flex-row items-center justify-between px-4 py-3",
 							Children: []core.Node{
@@ -1084,6 +1145,19 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 								}),
 							},
 						},
+					)),
+					sectionBlock("关于与更新", card(
+						settingsRow("Kept 版本", "1.0.0 · GitHub: JohnBebee01/kept", core.View{
+							Class: "flex-row items-center gap-2",
+							Children: []core.Node{
+								ui.Button{Text: "Releases", Variant: ui.ButtonGhost, Size: ui.SizeSmall, OnPress: func() {
+									cx.OpenURL("https://github.com/JohnBebee01/kept/releases", nil)
+								}},
+								ui.Button{Text: "检查更新…", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
+									updater.Check(cx)
+								}},
+							},
+						}),
 					)),
 				},
 			},

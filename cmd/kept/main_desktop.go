@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/updater"
 	mvui "kept/cmd/kept/ui"
 )
 
@@ -162,6 +163,8 @@ func (s *DesktopShell) SetTrayVisible(on bool) {
 func (s *DesktopShell) trayMenu() []desktop.MenuItem {
 	return []desktop.MenuItem{
 		{Label: "打开 Kept", OnSelect: s.OpenMainWindow},
+		{Label: "检查更新…", OnSelect: func() { updater.Check(s.scope) }},
+		{Separator: true},
 		{Label: "从剪贴板快速收藏…", OnSelect: func() {
 			s.OpenMainWindow()
 			s.model.OpenQuickCaptureFromClipboard()

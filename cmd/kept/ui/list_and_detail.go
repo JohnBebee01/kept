@@ -122,42 +122,6 @@ func bookmarkListView(cx *core.Scope, m *AppModel) core.Node {
 					}
 				},
 			},
-			// Non-intrusive Clipboard Smart Capture Banner
-			core.Show{
-				When: func() bool { return m.Filter.Get().Kind != FilterInbox && m.BannerEntry.Get() != nil },
-				Then: func(cx *core.Scope) core.Node {
-					entry := m.BannerEntry.Get()
-					if entry == nil {
-						return nil
-					}
-					e := *entry
-					return core.View{
-						Class: "mx-3 mb-2 p-2.5 rounded-[10px] bg-gv-inbox-soft border border-gv-inbox/30 gap-1.5",
-						Children: []core.Node{
-							core.View{
-								Class: "flex-row items-center gap-1.5",
-								Children: []core.Node{
-									iconColor(lucide.ClipboardCheck(), 12, themeColor(cx, "gv-inbox")),
-									core.Text{Class: "flex-1 text-[11.5px] font-semibold text-gv-fg", Content: "检测到剪贴板新链接"},
-									ui.Button{
-										Icon: lucide.X, Label: "忽略", Variant: ui.ButtonGhost, Side: 18, IconSize: 11,
-										Tint:    func() core.Color { return themeColor(cx, "gv-fg2") },
-										OnPress: func() { m.DismissInboxEntry(e.URL) },
-									},
-								},
-							},
-							core.Text{MaxLines: 1, Class: "text-[12px] font-medium text-gv-fg", Content: e.Title},
-							core.View{
-								Class: "flex-row items-center gap-1.5 pt-0.5",
-								Children: []core.Node{
-									ui.Button{Text: "预览并收藏", Variant: ui.ButtonPrimary, Size: ui.SizeSmall, OnPress: func() { m.OpenQuickPreview(e.URL, e.Title) }},
-									ui.Button{Text: "直接收藏", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.OpenQuickCapture(e.URL, e.Title) }},
-								},
-							},
-						},
-					}
-				},
-			},
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if m.Filter.Get().Kind == FilterInbox {
 					return inboxListView(cx, m)

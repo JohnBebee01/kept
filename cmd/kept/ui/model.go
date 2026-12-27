@@ -154,9 +154,10 @@ type AppModel struct {
 	ConfirmState *core.Signal[*ConfirmDialogState]
 
 	// Sync & Versions
-	SyncState       *core.Signal[SyncStatus]
-	SyncLabel       *core.Signal[string]
-	LogFilter       *core.Signal[string] // all / ok / error / webdav / gist
+	SyncState         *core.Signal[SyncStatus]
+	SyncLabel         *core.Signal[string]
+	LogStatusFilter   *core.Signal[string] // all / ok / error
+	LogProviderFilter *core.Signal[string] // all / webdav / gist
 	RemoteVersions  *core.Signal[[]keptcore.WebDavVersionEntry]
 	VersionsBusy    *core.Signal[bool]
 	DiffLabel       *core.Signal[string]
@@ -256,9 +257,10 @@ func NewAppModel(app *core.Scope, dataDir string) *AppModel {
 		MoveFolder:   core.NewSignal(app, ""),
 		ConfirmState: core.NewSignal[*ConfirmDialogState](app, nil),
 
-		SyncState:       core.NewSignal(app, SyncIdle),
-		SyncLabel:       core.NewSignal(app, ""),
-		LogFilter:       core.NewSignal(app, "all"),
+		SyncState:         core.NewSignal(app, SyncIdle),
+		SyncLabel:         core.NewSignal(app, ""),
+		LogStatusFilter:   core.NewSignal(app, "all"),
+		LogProviderFilter: core.NewSignal(app, "all"),
 		RemoteVersions:  core.NewSignalFunc(app, []keptcore.WebDavVersionEntry{}, neverEqual[[]keptcore.WebDavVersionEntry]),
 		VersionsBusy:    core.NewSignal(app, false),
 		DiffLabel:       core.NewSignal(app, ""),
@@ -1070,6 +1072,9 @@ func (m *AppModel) handleDetectedClipboardURL(rawURL string, force bool) {
 		return p
 	})
 	m.BannerEntry.Set(&entry)
+	m.ToastUndo("检测到剪贴板新链接", entry.Title, "预览并收藏", func() {
+		m.OpenQuickPreview(entry.URL, entry.Title)
+	})
 
 	if meta.AutoFetchTitle {
 		go func(target string) {
@@ -1415,6 +1420,34 @@ func (m *AppModel) DismissDomainCheckResult(domain string) {
 		}
 	}
 	m.DomainCheckResults.Set(next)
+}
+
+func (m *AppModel) RevealBookmarkInFolder(b keptcore.BookmarkItem) {
+	// Expand all ancestor folders so the bookmark's folder is visible in the sidebar.
+	parts := keptcore.SplitFolderPath(b.FolderPath)
+	if len(parts) > 0 {
+		next := map[string]bool{}
+		for k, v := range m.ExpandedFolders.Get() {
+			next[k] = v
+		}
+		cur := ""
+		for _, p := range parts {
+			if cur == "" {
+				cur = p
+			} else {
+				cur = cur + " / " + p
+			}
+			next[cur] = true
+		}
+		m.ExpandedFolders.Set(next)
+		m.Filter.Set(SidebarFilter{Kind: FilterFolder, FolderPath: b.FolderPath})
+	} else {
+		m.Filter.Set(SidebarFilter{Kind: FilterAll})
+	}
+	m.Route.Set(RouteBookmarks)
+	m.Search.Set("")
+	m.SelectedID.Set(b.ID)
+	m.ToastInfo("已定位到书签", b.DisplayFolder())
 }
 
 func (m *AppModel) FilterByDomain(domain string) {
@@ -1872,6 +1905,49 @@ func (m *AppModel) PushRemote(force bool) {
 			if m.Route.Get() == RouteVersions && cfg.SyncProvider == keptcore.ProviderWebDAV {
 				m.RefreshRemoteVersions()
 			}
+			if cfg.AdvancedConcurrentSync {
+				m.runConcurrentBackup(cfg, nodes)
+			}
+		})
+	}()
+}
+
+// runConcurrentBackup mirrors pushed bookmarks to the standby provider (GistBookmarkSync advancedConcurrentSync).
+func (m *AppModel) runConcurrentBackup(primaryCfg keptcore.SyncConfig, nodes []keptcore.SyncNode) {
+	standby := keptcore.ProviderGist
+	if primaryCfg.SyncProvider == keptcore.ProviderGist {
+		standby = keptcore.ProviderWebDAV
+	}
+	standbyCfg := primaryCfg
+	standbyCfg.SyncProvider = standby
+	if !standbyCfg.IsConfigured() {
+		return
+	}
+	go func() {
+		ctx := context.Background()
+		var summary string
+		var err error
+		if standby == keptcore.ProviderWebDAV {
+			var res keptcore.PushResult
+			res, err = m.WebDAV.PushBookmarks(ctx, standbyCfg, nodes, false)
+			if err == nil {
+				if res.Skipped {
+					summary = "随行同步跳过（备用 WebDAV 无变更）"
+				} else {
+					summary = fmt.Sprintf("随行同步成功（%d 条 → WebDAV）", res.Count)
+				}
+			}
+		} else {
+			var count int
+			count, err = m.Gist.PushBookmarks(ctx, standbyCfg, nodes)
+			summary = fmt.Sprintf("随行同步成功（%d 条 → Gist）", count)
+		}
+		m.Scope.Post(func() {
+			if err != nil {
+				m.appendLog(standby, "concurrent-sync", "error", "随行同步失败："+err.Error())
+				return
+			}
+			m.appendLog(standby, "concurrent-sync", "ok", summary)
 		})
 	}()
 }
