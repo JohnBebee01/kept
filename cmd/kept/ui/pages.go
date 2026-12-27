@@ -1209,7 +1209,7 @@ func settingsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node
 						}
 						return "关于与更新"
 					}(), card(
-						settingsRow("Kept 版本", "1.0.0 · GitHub: JohnBebee01/kept", core.View{
+						settingsRow("Kept 版本", fmt.Sprintf("%s · GitHub: JohnBebee01/kept", appVersionLabel()), core.View{
 							Class: "flex-row items-center gap-2",
 							Children: func() []core.Node {
 								items := []core.Node{

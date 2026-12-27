@@ -936,6 +936,17 @@ func (m *AppModel) DeleteFolder(path string) {
 
 func (m *AppModel) startClipboardWatcher() {
 	m.stopClipboardWatcher()
+	if m.Scope.Env().OS() == core.OSIOS {
+		// NSGo v0.7.0 does not implement ClipboardChangeCount on iOS.
+		// Auto-read once after launch so copied links surface immediately.
+		go func() {
+			time.Sleep(450 * time.Millisecond)
+			m.Scope.Post(func() {
+				m.checkClipboardOnceIOS(false)
+			})
+		}()
+		return
+	}
 	if !m.Metadata.Get().ClipboardMonitorEnabled {
 		return
 	}
@@ -993,7 +1004,55 @@ func (m *AppModel) SetClipboardMonitor(on bool) {
 	}
 }
 
+func (m *AppModel) checkClipboardOnceIOS(manual bool) {
+	m.Scope.ReadClipboard(func(text string) {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			if manual {
+				m.ToastInfo("未读取到剪贴板内容", "剪贴板为空，或 iOS 未允许本次粘贴")
+			}
+			return
+		}
+		u, ok := keptcore.ExtractURL(trimmed)
+		if !ok {
+			if manual {
+				preview := trimmed
+				if len([]rune(preview)) > 48 {
+					preview = string([]rune(preview)[:48]) + "…"
+				}
+				m.ToastInfo("剪贴板不是网页链接", preview)
+			}
+			return
+		}
+		meta := m.Metadata.Get()
+		key := keptcore.CanonicalURLKey(u)
+		if !manual && meta.IgnoreExistingClipboardURLs && keptcore.ExistingURLKeys(m.Nodes.Get())[key] {
+			return
+		}
+		m.handleDetectedClipboardURL(u, manual)
+		if m.WindowScope != nil {
+			title := keptcore.FallbackTitle(u)
+			m.WindowScope.ShowAlert(core.AlertConfig{
+				Title:   "检测到剪贴板链接",
+				Message: u,
+				Actions: []core.AlertAction{
+					{Label: "预览并收藏"},
+					{Label: "忽略", Role: core.AlertCancel},
+				},
+			}, func(idx int) {
+				if idx == 0 {
+					m.OpenQuickPreview(u, title)
+				}
+			})
+		}
+	})
+}
+
 func (m *AppModel) ReadClipboardNow() {
+	if m.Scope.Env().OS() == core.OSIOS {
+		m.checkClipboardOnceIOS(true)
+		return
+	}
 	m.Scope.ReadClipboard(func(text string) {
 		u, ok := keptcore.ExtractURL(text)
 		if !ok {

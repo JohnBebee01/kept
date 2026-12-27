@@ -160,7 +160,10 @@ func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]
 	segBtn := func(idx int, label string) core.Node {
 		return core.View{
 			Role:    core.RoleButton,
-			OnPress: func(core.PressEvent) { scopeIdx.Set(idx) },
+			OnPress: func(core.PressEvent) {
+				cx.AnimateLayout(core.LayoutEaseInEaseOutPreset)
+				scopeIdx.Set(idx)
+			},
 			ClassFunc: func() string {
 				if scopeIdx.Get() == idx {
 					return "flex-1 h-[32px] rounded-[8px] bg-gv-card items-center justify-center"
@@ -439,37 +442,48 @@ func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute
 			pathCopy := fullPath
 			titleCopy := node.Title
 
-			indent := core.Points(12 + depth*20)
-			var chev core.Node
+			indent := core.Points(16 + depth*20)
+			var trailingSlot core.Node
 			if expandable {
 				glyph := lucide.ChevronRight()
 				if isOpen {
 					glyph = lucide.ChevronDown()
 				}
-				chev = core.View{
+				trailingSlot = core.View{
 					Role:    core.RoleButton,
-					Style:   core.Style{Width: core.Pt(24), Height: core.Pt(32), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+					Style:   core.Style{Width: core.Pt(46), MinHeight: core.Pt(50), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: core.NoShrink},
+					Class:   "active:bg-gv-fill",
 					OnPress: func(core.PressEvent) { toggleExpand(pathCopy) },
 					Children: []core.Node{
-						icon(glyph, 14, "text-gv-fg3"),
+						core.View{
+							Class:    "w-[28px] h-[28px] rounded-full bg-gv-fill items-center justify-center",
+							Children: []core.Node{icon(glyph, 15, "text-gv-fg2")},
+						},
 					},
 				}
 			} else {
-				chev = core.View{Style: core.Style{Width: core.Pt(24), FlexShrink: core.NoShrink}}
+				trailingSlot = core.View{
+					Style: core.Style{Width: core.Pt(46), MinHeight: core.Pt(50), FlexShrink: core.NoShrink},
+				}
 			}
 
 			*out = append(*out, core.View{
-				Role:  core.RoleButton,
-				Class: "flex-row items-center gap-2 pr-4 min-h-[48px] py-2 active:bg-gv-fill",
-				Style: core.Style{Padding: core.Edges{Left: indent, Right: 16}},
-				OnPress: func(core.PressEvent) {
-					nav.Push(mobileRoute{Kind: "folder", Title: titleCopy, FolderPath: pathCopy})
-				},
+				Class: "flex-row items-center",
 				Children: []core.Node{
-					chev,
-					iconColor(lucide.Folder(), 19, themeColor(cx, "gv-accent")),
-					core.Text{MaxLines: 1, Class: "flex-1 text-[16px] text-gv-fg pl-1", Content: titleCopy},
-					core.Text{Class: "text-[14px] text-gv-fg2 tabular-nums", Content: fmt.Sprintf("%d", count)},
+					core.View{
+						Role:  core.RoleButton,
+						Class: "flex-1 flex-row items-center gap-2.5 min-h-[50px] py-2 active:bg-gv-fill",
+						Style: core.Style{Padding: core.Edges{Left: indent, Right: 4}},
+						OnPress: func(core.PressEvent) {
+							nav.Push(mobileRoute{Kind: "folder", Title: titleCopy, FolderPath: pathCopy})
+						},
+						Children: []core.Node{
+							iconColor(lucide.Folder(), 19, themeColor(cx, "gv-accent")),
+							core.Text{MaxLines: 1, Class: "flex-1 text-[16px] text-gv-fg", Content: titleCopy},
+							core.Text{Class: "text-[14px] text-gv-fg2 tabular-nums text-right", Content: fmt.Sprintf("%d", count)},
+						},
+					},
+					trailingSlot,
 				},
 			})
 
@@ -531,7 +545,7 @@ func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute
 							}},
 						)
 					}
-					return iosSection("文件夹", "点击左侧箭头展开/收起子文件夹，点击名称查看其中全部书签。", rows...)
+					return iosSection("文件夹", "点击名称查看书签，点击右侧箭头展开/收起子文件夹。", rows...)
 				}),
 			),
 		},

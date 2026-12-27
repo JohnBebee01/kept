@@ -18,6 +18,13 @@ import (
 
 // ── iOS Inset-Grouped Design Primitives ──────────────────────────────────────
 
+func appVersionLabel() string {
+	if v := strings.TrimSpace(core.App().Version); v != "" {
+		return v
+	}
+	return "dev"
+}
+
 func iosButton(cx *core.Scope, label string, glyph func() *core.SVG, primary bool, onPress func()) core.Node {
 	bg := "bg-gv-fill"
 	fg := themeColor(cx, "gv-fg")
@@ -35,7 +42,7 @@ func iosButton(cx *core.Scope, label string, glyph func() *core.SVG, primary boo
 	})
 	return core.View{
 		Role:     core.RoleButton,
-		Class:    "flex-1 h-[46px] rounded-[14px] flex-row items-center justify-center gap-2 active:opacity-80 " + bg,
+		Class:    "flex-1 h-[46px] rounded-[14px] flex-row items-center justify-center gap-2 active:opacity-80 duration-150 " + bg,
 		Style:    core.Style{BorderCurve: core.BorderCurveContinuous},
 		OnPress:  func(core.PressEvent) { onPress() },
 		Children: inner,
@@ -422,41 +429,54 @@ func iosFolderTreeSection(cx *core.Scope, m *AppModel, selected *core.Signal[str
 			titleCopy := node.Title
 			count := keptcore.CountBookmarks(node.Children)
 
-			indent := core.Points(12 + depth*18)
-			var chev core.Node
+			indent := core.Points(16 + depth*18)
+			var trailingSlot core.Node
 			if expandable && q == "" {
 				glyph := lucide.ChevronRight()
 				if isOpen {
 					glyph = lucide.ChevronDown()
 				}
-				chev = core.View{
+				trailingSlot = core.View{
 					Role:     core.RoleButton,
-					Style:    core.Style{Width: core.Pt(24), Height: core.Pt(32), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+					Style:    core.Style{Width: core.Pt(46), MinHeight: core.Pt(50), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: core.NoShrink},
+					Class:    "active:bg-gv-fill",
 					OnPress:  func(core.PressEvent) { toggle(pathCopy) },
-					Children: []core.Node{icon(glyph, 14, "text-gv-fg3")},
+					Children: []core.Node{
+						core.View{
+							Class:    "w-[28px] h-[28px] rounded-full bg-gv-fill items-center justify-center",
+							Children: []core.Node{icon(glyph, 15, "text-gv-fg2")},
+						},
+					},
 				}
 			} else {
-				chev = core.View{Style: core.Style{Width: core.Pt(24), FlexShrink: core.NoShrink}}
+				trailingSlot = core.View{
+					Style: core.Style{Width: core.Pt(46), MinHeight: core.Pt(50), FlexShrink: core.NoShrink},
+				}
 			}
 
 			*out = append(*out, core.View{
-				Role:  core.RoleButton,
-				Class: "flex-row items-center gap-2 pr-4 min-h-[46px] py-2 active:bg-gv-fill",
-				Style: core.Style{Padding: core.Edges{Left: indent, Right: 16}},
-				OnPress: func(core.PressEvent) {
-					selected.Set(pathCopy)
-				},
+				Class: "flex-row items-center",
 				Children: []core.Node{
-					chev,
-					iconColor(lucide.Folder(), 18, themeColor(cx, "gv-accent")),
-					core.Text{MaxLines: 1, Class: "flex-1 text-[15.5px] text-gv-fg pl-0.5", Content: titleCopy},
-					core.Text{Class: "text-[13px] text-gv-fg3 tabular-nums pr-1", Content: fmt.Sprintf("%d", count)},
-					core.Show{
-						When: func() bool { return selected.Get() == pathCopy },
-						Then: func(cx *core.Scope) core.Node {
-							return iconColor(lucide.Check(), 16, themeColor(cx, "gv-accent"))
+					core.View{
+						Role:  core.RoleButton,
+						Class: "flex-1 flex-row items-center gap-2.5 min-h-[50px] py-2 active:bg-gv-fill",
+						Style: core.Style{Padding: core.Edges{Left: indent, Right: 4}},
+						OnPress: func(core.PressEvent) {
+							selected.Set(pathCopy)
+						},
+						Children: []core.Node{
+							iconColor(lucide.Folder(), 18, themeColor(cx, "gv-accent")),
+							core.Text{MaxLines: 1, Class: "flex-1 text-[15.5px] text-gv-fg", Content: titleCopy},
+							core.Show{
+								When: func() bool { return selected.Get() == pathCopy },
+								Then: func(cx *core.Scope) core.Node {
+									return iconColor(lucide.Check(), 16, themeColor(cx, "gv-accent"))
+								},
+							},
+							core.Text{Class: "text-[13px] text-gv-fg3 tabular-nums text-right", Content: fmt.Sprintf("%d", count)},
 						},
 					},
+					trailingSlot,
 				},
 			})
 
@@ -957,17 +977,12 @@ func mobileSettingsPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute])
 					iosNavRow(lucide.FileText, 0x14a38b, "配置文件", nil, func() {
 						nav.Push(mobileRoute{Kind: "settings-config", Title: "配置文件"})
 					}),
-					iosNavRow(lucide.Clipboard, 0xf08a0a, "剪贴板监听", func() string {
-						if m.Metadata.Get().ClipboardMonitorEnabled {
-							return "已开启"
-						}
-						return "已关闭"
-					}, func() {
+					iosNavRow(lucide.Clipboard, 0xf08a0a, "剪贴板监听", func() string { return "启动自动检测" }, func() {
 						nav.Push(mobileRoute{Kind: "settings-clipboard", Title: "剪贴板监听"})
 					}),
 				),
 				iosSection("关于", "",
-					iosInfoRow("版本", func() string { return "1.0.0" }),
+					iosInfoRow("版本", appVersionLabel),
 					iosNavRow(nil, 0, "GitHub Releases", nil, func() {
 						cx.OpenURL("https://github.com/JohnBebee01/kept/releases", nil)
 					}),
@@ -991,6 +1006,7 @@ func mobileSettingsSyncPage(cx *core.Scope, m *AppModel) base.NavPage {
 						{Value: keptcore.ProviderWebDAV, Label: "WebDAV"},
 						{Value: keptcore.ProviderGist, Label: "GitHub Gist"},
 					}, provider.Get, func(p keptcore.SyncProvider) {
+						cx.AnimateLayout(core.LayoutEaseInEaseOutPreset)
 						provider.Set(p)
 						m.SwitchProvider(p)
 					}),
@@ -1127,8 +1143,10 @@ func mobileSettingsClipboardPage(cx *core.Scope, m *AppModel) base.NavPage {
 		Title: "剪贴板监听",
 		Children: []core.Node{
 			iosScrollPage(cx, &scrollRef,
-				iosSection("智能捕获", "轻量检查 changeCount，仅读取新复制的链接地址。",
-					iosSwitchRow("自动监听剪贴板链接", func() bool { return m.Metadata.Get().ClipboardMonitorEnabled }, m.SetClipboardMonitor),
+				iosSection("自动检测", "打开 App 时自动读取剪贴板链接并弹窗提示预览收藏；也可在此手动立即读取。",
+					iosActionRow("立即读取剪贴板", "text-gv-accent font-medium", m.ReadClipboardNow),
+				),
+				iosSection("偏好设置", "",
 					iosSwitchRow("自动忽略已收藏链接", func() bool { return m.Metadata.Get().IgnoreExistingClipboardURLs }, func(on bool) {
 						m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
 							p.IgnoreExistingClipboardURLs = on
@@ -1338,7 +1356,10 @@ func mobileCleanupPage(cx *core.Scope, m *AppModel) base.NavPage {
 						on := activeFilter == key
 						return core.View{
 							Role:    core.RoleButton,
-							OnPress: func(core.PressEvent) { m.LinkCheckFilter.Set(key) },
+							OnPress: func(core.PressEvent) {
+								cx.AnimateLayout(core.LayoutEaseInEaseOutPreset)
+								m.LinkCheckFilter.Set(key)
+							},
 							ClassFunc: func() string {
 								if on {
 									return "flex-1 h-[32px] rounded-[8px] bg-gv-card items-center justify-center px-1"
