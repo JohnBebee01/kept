@@ -1,0 +1,10 @@
+name: Kept
+id: dev.local.kept
+version: 1.0.0
+
+dev:
+  target: native
+
+build:
+  output: ../../dist
+  targets: [macos_arm64]

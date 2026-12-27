@@ -1,0 +1,76 @@
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Get version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v0.0.0-manual-${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ver=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Run core tests
+        run: go test -v ./internal/keptcore/...
+
+      - name: Build macOS (arm64 DMG)
+        run: |
+          go tool nsgo build -target macos_arm64 -version "${{ steps.version.outputs.ver }}" ./cmd/kept
+          DMG="$(find dist/releases -maxdepth 1 -name '*.dmg' | head -n 1)"
+          test -f "$DMG" || (echo "DMG MISSING" && exit 1)
+          cp "$DMG" "Kept-${{ steps.version.outputs.tag }}-macos-arm64.dmg"
+
+      - name: Build iOS (unsigned IPA)
+        run: |
+          go tool nsgo build -target ios -version "${{ steps.version.outputs.ver }}" ./cmd/kept
+          IPA="$(find dist -maxdepth 3 -name '*.ipa' | head -n 1 || true)"
+          if [[ -n "$IPA" ]]; then
+            cp "$IPA" "Kept-${{ steps.version.outputs.tag }}-ios.ipa"
+          else
+            APP="$(find dist -maxdepth 3 -name 'Kept.app' -path '*ios*' | head -n 1 || true)"
+            test -d "$APP" || (echo "iOS Kept.app MISSING" && exit 1)
+            rm -rf Payload
+            mkdir -p Payload
+            cp -R "$APP" Payload/
+            zip -qry "Kept-${{ steps.version.outputs.tag }}-ios.ipa" Payload/
+          fi
+          test -f "Kept-${{ steps.version.outputs.tag }}-ios.ipa" || (echo "IPA MISSING" && exit 1)
+          ls -lh "Kept-${{ steps.version.outputs.tag }}-ios.ipa" "Kept-${{ steps.version.outputs.tag }}-macos-arm64.dmg"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kept-${{ steps.version.outputs.tag }}
+          path: |
+            Kept-${{ steps.version.outputs.tag }}-ios.ipa
+            Kept-${{ steps.version.outputs.tag }}-macos-arm64.dmg
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" \
+            "Kept-${{ steps.version.outputs.tag }}-ios.ipa" \
+            "Kept-${{ steps.version.outputs.tag }}-macos-arm64.dmg" \
+            --generate-notes

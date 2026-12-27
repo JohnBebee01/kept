@@ -1,0 +1,14 @@
+dist/
+build/
+Payload/
+*.ipa
+*.dmg
+*.app
+.DS_Store
+
+# Never commit local sync credentials or user data
+config.json
+bookmark-sync-config.json
+bookmarks.json
+metadata.json
+favicons/
