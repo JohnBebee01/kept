@@ -153,26 +153,6 @@ func bookmarkRow(cx *core.Scope, m *AppModel, b keptcore.BookmarkItem, isDup, is
 	if isDup {
 		badges = append(badges, iconColor(lucide.Copy(), 11, core.RGB(0xf08a0a)))
 	}
-	if isHidden {
-		badges = append(badges, icon(lucide.EyeOff(), 11, "text-gv-fg3"))
-	}
-	host := b.Host()
-	hideText := func() string {
-		if m.Config.Get().IsHiddenURL(b.URL) {
-			if host != "" {
-				return "取消隐藏 " + host
-			}
-			return "取消隐藏域名"
-		}
-		if host != "" {
-			return "隐藏 " + host
-		}
-		return "隐藏此域名"
-	}
-	hideIcon := lucide.EyeOff
-	if isHidden {
-		hideIcon = lucide.Eye
-	}
 	return ui.ContextMenu{
 		Trigger: core.View{
 			Role: core.RoleButton,
@@ -231,7 +211,6 @@ func bookmarkRow(cx *core.Scope, m *AppModel, b keptcore.BookmarkItem, isDup, is
 			ui.MenuSeparator{},
 			ui.MenuItem{Text: "编辑…", Icon: lucide.Pencil, OnSelect: func() { m.StartEdit(b) }},
 			ui.MenuItem{Text: "移动到文件夹…", Icon: lucide.Folder, OnSelect: func() { m.OpenMoveDialog(b) }},
-			ui.MenuItem{TextFunc: hideText, Icon: hideIcon, OnSelect: func() { m.ToggleHiddenHost(b.URL) }},
 			ui.MenuSeparator{},
 			ui.MenuItem{Text: "删除书签", Icon: lucide.Trash, Variant: ui.MenuItemDanger, OnSelect: func() { m.DeleteBookmark(b) }},
 		},
@@ -384,9 +363,6 @@ func bookmarkDetailContent(cx *core.Scope, m *AppModel, b keptcore.BookmarkItem)
 	if h := b.Host(); h != "" {
 		pills = append(pills, metaPill(lucide.Globe(), h))
 	}
-	if isHidden {
-		pills = append(pills, metaPill(lucide.EyeOff(), "已隐藏"))
-	}
 	if isDup {
 		pills = append(pills, metaPillTinted(lucide.Copy(), "重复", core.RGBA(0xf08a0a, 0.14), core.RGB(0xb86e00)))
 	}
@@ -446,13 +422,6 @@ func bookmarkDetailContent(cx *core.Scope, m *AppModel, b keptcore.BookmarkItem)
 					Children: []core.Node{
 						ui.Button{Icon: lucide.Compass, Label: "WebKit 预览 (⌘P)", Variant: ui.ButtonGhost, Side: 28, IconSize: 15,
 							Tint: func() core.Color { return themeColor(cx, "gv-fg2") }, OnPress: func() { m.OpenQuickPreview(b.URL, b.Title) }},
-						ui.Button{Icon: lucide.EyeOff, Label: "隐藏域名", Variant: ui.ButtonGhost, Side: 28, IconSize: 15,
-							Tint: func() core.Color {
-								if isHidden {
-									return themeColor(cx, "gv-accent")
-								}
-								return themeColor(cx, "gv-fg2")
-							}, OnPress: func() { m.ToggleHiddenHost(b.URL) }},
 						ui.Button{Text: "编辑", Icon: lucide.Pencil, Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.StartEdit(b) }},
 					},
 				},

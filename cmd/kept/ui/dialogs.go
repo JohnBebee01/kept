@@ -217,7 +217,7 @@ func quickPreviewDialog(cx *core.Scope, m *AppModel) core.Node {
 				m.PreviewModal.Set(nil)
 			}
 		},
-		Style: core.Style{Width: core.Pt(920), MaxWidth: core.Pct(94), MaxHeight: core.Pct(92), Padding: core.All(14)},
+		Style: core.Style{Width: core.Pt(1060), MaxWidth: core.Pct(94), MaxHeight: core.Pct(90), Padding: core.All(14)},
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				target := m.PreviewModal.Get()
@@ -290,86 +290,92 @@ func quickPreviewDialog(cx *core.Scope, m *AppModel) core.Node {
 									OnPress: func() { m.PreviewModal.Set(nil) }},
 							},
 						},
-						// WebKit preview surface (taller when bookmark is already saved!)
+						// Left/Right split when previewing a NEW unbookmarked URL (fixed height, zero screen overflow!)
 						core.View{
-							Class: "border border-gv-line rounded-[10px] overflow-hidden",
-							StyleFunc: func() core.Style {
-								h := core.Points(400)
-								if isAlreadySaved() {
-									h = 500
-								}
-								if cx.Env().OS() == core.OSIOS {
-									h = 280
-									if isAlreadySaved() {
-										h = 420
-									}
-								}
-								return core.Style{Height: core.Pt(h), FlexShrink: core.NoShrink}
-							},
+							Class: "flex-row gap-3",
+							Style: core.Style{Height: core.Pt(540), FlexShrink: core.NoShrink},
 							Children: []core.Node{
-								core.WebView{
-									Ref:                 &m.ModalWebRef,
-									Source:              core.WebSrc(target.URL),
-									BackForwardGestures: true,
-									Style:               core.Style{FlexGrow: 1},
-									OnLoadStart: func(nav core.WebNavigation) {
-										m.ModalLoad.Set(true)
-										if nav.URL != "" {
-											m.ModalNavURL.Set(nav.URL)
-											m.QuickURL.Set(nav.URL)
-										}
-										m.ModalBack.Set(nav.CanGoBack)
-										m.ModalFwd.Set(nav.CanGoForward)
+								// Left: full-height WebKit preview surface
+								core.View{
+									Class: "flex-1 border border-gv-line rounded-[10px] overflow-hidden",
+									Children: []core.Node{
+										core.WebView{
+											Ref:                 &m.ModalWebRef,
+											Source:              core.WebSrc(target.URL),
+											BackForwardGestures: true,
+											Style:               core.Style{FlexGrow: 1},
+											OnLoadStart: func(nav core.WebNavigation) {
+												m.ModalLoad.Set(true)
+												if nav.URL != "" {
+													m.ModalNavURL.Set(nav.URL)
+													m.QuickURL.Set(nav.URL)
+												}
+												m.ModalBack.Set(nav.CanGoBack)
+												m.ModalFwd.Set(nav.CanGoForward)
+											},
+											OnLoad: func(nav core.WebNavigation) {
+												m.ModalLoad.Set(false)
+												if nav.URL != "" {
+													m.ModalNavURL.Set(nav.URL)
+													m.QuickURL.Set(nav.URL)
+													m.QuickFolder.Set(keptcore.SuggestFolder(nav.URL, m.Nodes.Get()))
+												}
+												if nav.Title != "" {
+													m.ModalTitle.Set(nav.Title)
+													m.QuickTitle.Set(nav.Title)
+												}
+												m.ModalBack.Set(nav.CanGoBack)
+												m.ModalFwd.Set(nav.CanGoForward)
+											},
+											OnNavigationStateChange: func(nav core.WebNavigation) {
+												m.ModalBack.Set(nav.CanGoBack)
+												m.ModalFwd.Set(nav.CanGoForward)
+												if nav.URL != "" {
+													m.ModalNavURL.Set(nav.URL)
+													m.QuickURL.Set(nav.URL)
+												}
+												if nav.Title != "" {
+													m.ModalTitle.Set(nav.Title)
+													m.QuickTitle.Set(nav.Title)
+												}
+											},
+										},
 									},
-									OnLoad: func(nav core.WebNavigation) {
-										m.ModalLoad.Set(false)
-										if nav.URL != "" {
-											m.ModalNavURL.Set(nav.URL)
-											m.QuickURL.Set(nav.URL)
-											m.QuickFolder.Set(keptcore.SuggestFolder(nav.URL, m.Nodes.Get()))
-										}
-										if nav.Title != "" {
-											m.ModalTitle.Set(nav.Title)
-											m.QuickTitle.Set(nav.Title)
-										}
-										m.ModalBack.Set(nav.CanGoBack)
-										m.ModalFwd.Set(nav.CanGoForward)
-									},
-									OnNavigationStateChange: func(nav core.WebNavigation) {
-										m.ModalBack.Set(nav.CanGoBack)
-										m.ModalFwd.Set(nav.CanGoForward)
-										if nav.URL != "" {
-											m.ModalNavURL.Set(nav.URL)
-											m.QuickURL.Set(nav.URL)
-										}
-										if nav.Title != "" {
-											m.ModalTitle.Set(nav.Title)
-											m.QuickTitle.Set(nav.Title)
+								},
+								// Right: always-visible save panel ONLY for unbookmarked URLs
+								core.Show{
+									When: func() bool { return !isAlreadySaved() },
+									Then: func(cx *core.Scope) core.Node {
+										return core.View{
+											Style: core.Style{Width: core.Pt(320), FlexShrink: core.NoShrink},
+											Class: "p-3.5 rounded-[10px] bg-gv-fill border border-gv-line gap-3",
+											Children: []core.Node{
+												core.Text{Class: "text-[13.5px] font-semibold text-gv-fg", Content: "收藏到 Kept"},
+												core.View{
+													Class: "gap-1",
+													Children: []core.Node{
+														core.Text{Class: "text-[11.5px] font-medium text-gv-fg2", Content: "网页标题"},
+														ui.Input{Placeholder: "加载完成后自动填入", Value: m.QuickTitle.Get, OnChange: m.QuickTitle.Set},
+													},
+												},
+												core.View{
+													Class: "flex-1 gap-1 overflow-hidden",
+													Children: []core.Node{
+														core.Text{Class: "text-[11.5px] font-medium text-gv-fg2", Content: "目标文件夹"},
+														folderPickerWidget(cx, m, m.QuickFolder, 280, true),
+													},
+												},
+												core.View{
+													Class: "flex-row items-center justify-end gap-2 pt-1",
+													Children: []core.Node{
+														ui.Button{Text: "取消", Variant: ui.ButtonSecondary, OnPress: func() { m.PreviewModal.Set(nil) }},
+														ui.Button{Text: "确认收藏", Icon: lucide.BookmarkPlus, Variant: ui.ButtonPrimary, OnPress: confirmSave},
+													},
+												},
+											},
 										}
 									},
 								},
-							},
-						},
-						// Save dock ONLY shows when previewing a NEW unbookmarked URL!
-						core.Show{
-							When: func() bool { return !isAlreadySaved() },
-							Then: func(cx *core.Scope) core.Node {
-								return core.View{
-									Class: "p-3 rounded-[10px] bg-gv-fill border border-gv-line gap-2",
-									Children: []core.Node{
-										core.View{
-											Class: "flex-row items-center gap-2",
-											Children: []core.Node{
-												core.View{Class: "flex-1", Children: []core.Node{
-													ui.Input{Placeholder: "网页标题（加载完成后自动填入）", Value: m.QuickTitle.Get, OnChange: m.QuickTitle.Set},
-												}},
-												ui.Button{Text: "取消", Variant: ui.ButtonSecondary, OnPress: func() { m.PreviewModal.Set(nil) }},
-												ui.Button{Text: "确认收藏", Icon: lucide.BookmarkPlus, Variant: ui.ButtonPrimary, OnPress: confirmSave},
-											},
-										},
-										folderPickerWidget(cx, m, m.QuickFolder, 148),
-									},
-								}
 							},
 						},
 					},
@@ -427,6 +433,13 @@ func moveBookmarkDialog(cx *core.Scope, m *AppModel) core.Node {
 		m.MoveBookmark(target.ID, m.MoveFolder.Get())
 		m.MoveTarget.Set(nil)
 	}
+	isMobile := cx.Env().OS() == core.OSIOS
+	dlgStyle := core.Style{Width: core.Pt(440), MaxWidth: core.Pct(92)}
+	treeH := core.Points(240)
+	if isMobile {
+		dlgStyle = core.Style{Width: core.Pct(100), MaxWidth: core.Pct(100)}
+		treeH = 260
+	}
 	return ui.Dialog{
 		TestID: "move-bookmark-dialog",
 		Open:   func() bool { return m.MoveTarget.Get() != nil },
@@ -442,9 +455,9 @@ func moveBookmarkDialog(cx *core.Scope, m *AppModel) core.Node {
 			}
 			return ""
 		},
-		Style: core.Style{Width: core.Pt(440), MaxWidth: core.Pct(92)},
+		Style: dlgStyle,
 		Children: []core.Node{
-			folderPickerWidget(cx, m, m.MoveFolder, 240, true),
+			folderPickerWidget(cx, m, m.MoveFolder, treeH, true),
 		},
 		Footer: []core.Node{
 			ui.Button{Text: "取消", Variant: ui.ButtonSecondary, OnPress: func() { m.MoveTarget.Set(nil) }},

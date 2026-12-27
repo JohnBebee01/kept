@@ -15,6 +15,11 @@ func MainWindowView(cx *core.Scope, m *AppModel) core.Node {
 	m.ApplyAppearance(cx)
 	m.WindowScope = cx
 	if cx.Env().OS() == core.OSIOS {
+		ui.SetAdapt(cx, ui.Adapt{
+			Touch:   ui.TouchAuto,
+			Compact: ui.CompactAuto,
+			System:  ui.SystemAuto,
+		})
 		return mobileShellView(cx, m)
 	}
 	if cx.Env().OS() == core.OSMacOS {
@@ -279,7 +284,6 @@ func sidebarView(cx *core.Scope, m *AppModel) core.Node {
 						nodes := m.Nodes.Get()
 						return len(keptcore.BuildDuplicateGroups(nodes)) + len(keptcore.FindTrackingBookmarks(nodes)) + len(keptcore.FindEmptyFolders(nodes))
 					}, isFilter(FilterDuplicates), func() { m.SetFilter(SidebarFilter{Kind: FilterDuplicates}) }),
-					sidebarRow("已隐藏域名", lucide.EyeOff, 0x6b7a90, m.HiddenCount, isFilter(FilterHidden), func() { m.SetFilter(SidebarFilter{Kind: FilterHidden}) }),
 
 					core.View{
 						Class: "flex-row items-center justify-between pt-4 pb-1 px-2",

@@ -14,25 +14,37 @@ import (
 	"kept/internal/keptcore"
 )
 
-func cleanupHealthView(cx *core.Scope, m *AppModel) core.Node {
+func firstRef(refs []*core.Ref) *core.Ref {
+	if len(refs) > 0 {
+		return refs[0]
+	}
+	return nil
+}
+
+func cleanupHealthView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node {
 	isMobile := cx.Env().OS() == core.OSIOS
 	padClass := "w-full max-w-[700px] self-center px-7 pt-6 pb-10 gap-5"
 	if isMobile {
-		padClass = "w-full px-4 pt-4 pb-8 gap-4"
+		padClass = "w-full px-4 pt-4 gap-4"
 	}
 	return core.Scroll{
+		Ref:   firstRef(scrollRef),
 		Class: "flex-1 bg-gv-canvas",
+		StyleFunc: func() core.Style {
+			if isMobile {
+				return core.Style{Padding: core.Edges{Bottom: ui.TabBarInset(cx) + 20}}
+			}
+			return core.Style{}
+		},
 		Children: []core.Node{
 			core.View{
 				Class: padClass,
 				Children: []core.Node{
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						nodes := m.Nodes.Get()
-						cfg := m.Config.Get()
 						groups := keptcore.BuildDuplicateGroups(nodes)
 						tracking := keptcore.FindTrackingBookmarks(nodes)
 						empties := keptcore.FindEmptyFolders(nodes)
-						lanHosts := keptcore.FindUnhiddenPrivateHosts(nodes, cfg)
 						longTitles := keptcore.FindLongTitleBookmarks(nodes, 50)
 
 						var blocks []core.Node
@@ -99,14 +111,6 @@ func cleanupHealthView(cx *core.Scope, m *AppModel) core.Node {
 								fmt.Sprintf("空文件夹（%d 个）", len(empties)),
 								strings.Join(empties, "、"),
 								ui.Button{Text: "删除空目录", Variant: ui.ButtonDanger, Size: ui.SizeSmall, OnPress: m.DeleteAllEmptyFolders},
-							))
-						}
-						for _, h := range lanHosts {
-							hc := h
-							optRows = append(optRows, settingsRow(
-								fmt.Sprintf("未隐藏内网地址：%s（%d 条）", hc.Host, hc.Count),
-								"加入 hiddenHosts 后将归入侧边栏「已隐藏域名」，避免混入公网列表",
-								ui.Button{Text: "加入隐藏", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() { m.HideHost(hc.Host) }},
 							))
 						}
 						if len(optRows) == 0 {
@@ -370,8 +374,6 @@ func deadLinkCheckerSection(cx *core.Scope, m *AppModel) core.Node {
 							},
 							ui.Button{Text: "筛选", Variant: ui.ButtonGhost, Size: ui.SizeSmall, OnPress: func() { m.FilterByDomain(res.Domain) }},
 							ui.Button{Text: "预览", Variant: ui.ButtonGhost, Size: ui.SizeSmall, OnPress: func() { m.OpenQuickPreview(res.ProbeURL, res.Domain) }},
-							ui.Button{Icon: lucide.EyeOff, Label: "隐藏域名", Variant: ui.ButtonGhost, Side: 24, IconSize: 12,
-								Tint: func() core.Color { return themeColor(cx, "gv-fg2") }, OnPress: func() { m.HideHost(res.Domain) }},
 							ui.Button{Icon: lucide.Folder, Label: "移至待核查", Variant: ui.ButtonGhost, Side: 24, IconSize: 12,
 								Tint: func() core.Color { return themeColor(cx, "gv-fg2") }, OnPress: func() { m.MoveDomainBookmarksToReview(res) }},
 							ui.Button{Icon: lucide.X, Label: "忽略", Variant: ui.ButtonGhost, Side: 24, IconSize: 12,
@@ -489,7 +491,7 @@ func deadLinkCheckerSection(cx *core.Scope, m *AppModel) core.Node {
 	return sectionBlock("失效检测（域名 / 链接）", card(rows...))
 }
 
-func versionsView(cx *core.Scope, m *AppModel) core.Node {
+func versionsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node {
 	isMobile := cx.Env().OS() == core.OSIOS
 	diffCard := func(cx *core.Scope) core.Node {
 		diff := m.DiffData.Get()
@@ -632,16 +634,20 @@ func versionsView(cx *core.Scope, m *AppModel) core.Node {
 			blocks = append(blocks, core.Dynamic(diffCard))
 		}
 		return core.Scroll{
-			Class:    "flex-1",
+			Ref:   firstRef(scrollRef),
+			Class: "flex-1 bg-gv-canvas",
+			StyleFunc: func() core.Style {
+				if isMobile {
+					return core.Style{Padding: core.Edges{Bottom: ui.TabBarInset(cx) + 20}}
+				}
+				return core.Style{}
+			},
 			Children: []core.Node{core.View{Class: padClass, Children: blocks}},
 		}
 	}
 
 	if isMobile {
-		return core.View{
-			Class:    "flex-1 bg-gv-canvas overflow-hidden",
-			Children: []core.Node{mainList(cx)},
-		}
+		return mainList(cx)
 	}
 	return core.View{
 		Class: "flex-1 flex-row bg-gv-canvas overflow-hidden",
@@ -674,7 +680,8 @@ func diffRow(prefix, title, sub string, bg, fg core.Color) core.Node {
 	}
 }
 
-func syncLogView(cx *core.Scope, m *AppModel) core.Node {
+func syncLogView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node {
+	isMobile := cx.Env().OS() == core.OSIOS
 	statusChip := func(key, label string, dotColor core.Color) core.Node {
 		active := func() bool { return m.LogStatusFilter.Get() == key }
 		inner := []core.Node{}
@@ -737,12 +744,19 @@ func syncLogView(cx *core.Scope, m *AppModel) core.Node {
 		}
 	}
 	return core.Scroll{
+		Ref:   firstRef(scrollRef),
 		Class: "flex-1 bg-gv-canvas",
+		StyleFunc: func() core.Style {
+			if isMobile {
+				return core.Style{Padding: core.Edges{Bottom: ui.TabBarInset(cx) + 20}}
+			}
+			return core.Style{}
+		},
 		Children: []core.Node{
 			core.View{
 				Class: func() string {
-					if cx.Env().OS() == core.OSIOS {
-						return "w-full px-4 pt-4 pb-8 gap-4"
+					if isMobile {
+						return "w-full px-4 pt-4 gap-4"
 					}
 					return "w-full max-w-[660px] self-center px-7 pt-5 pb-10 gap-4"
 				}(),
@@ -844,8 +858,8 @@ func syncLogView(cx *core.Scope, m *AppModel) core.Node {
 	}
 }
 
-func settingsView(cx *core.Scope, m *AppModel) core.Node {
-	hiddenDraft := core.NewSignal(cx, "")
+func settingsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node {
+	isMobile := cx.Env().OS() == core.OSIOS
 	dlPath := m.DownloadsConfigPath()
 	_, dlExists := os.Stat(dlPath)
 
@@ -865,18 +879,127 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 		}})
 	}
 
+	var heading []core.Node
+	if !isMobile {
+		heading = append(heading, core.Text{Class: "text-[22px] font-bold text-gv-fg", Content: "设置"})
+	}
+	syncSub := "也可直接点击左下角状态条快速切换"
+	if isMobile {
+		syncSub = "切换默认同步服务（WebDAV / GitHub Gist）"
+	}
+	exportBtn := ui.Button{
+		Text: "导出…", Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
+		OnPress: func() {
+			cx.ChooseSaveDestination(core.SaveOptions{Name: "bookmark-sync-config.json"}, func(path string, err error) {
+				if err != nil || path == "" {
+					return
+				}
+				data, _ := json.MarshalIndent(m.Config.Get(), "", "  ")
+				if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+					m.ToastError("导出失败", err.Error())
+					return
+				}
+				m.ToastSuccess("配置已导出", path)
+			})
+		},
+	}
+	var configCardChild core.Node
+	if isMobile {
+		configCardChild = core.View{
+			Class: "px-4 py-3 gap-2.5",
+			Children: []core.Node{
+				core.View{
+					Class: "gap-0.5",
+					Children: []core.Node{
+						core.Text{Class: "text-[13.5px] font-medium text-gv-fg", Content: "导入 / 导出同步配置"},
+						core.Text{Class: "text-[11.5px] text-gv-fg2", Content: "凭据仅保存在本机应用数据目录（权限 0600）"},
+					},
+				},
+				core.View{
+					Class:    "flex-row flex-wrap items-center gap-2",
+					Children: append(importControls, exportBtn),
+				},
+			},
+		}
+	} else {
+		configCardChild = settingsRow(
+			"导入 / 导出同步配置",
+			"凭据仅保存在本机应用数据目录（权限 0600）",
+			core.View{
+				Class:    "flex-row items-center gap-2",
+				Children: append(importControls, exportBtn),
+			},
+		)
+	}
+
+	syncActionsStatus := core.Text{
+		Class: "text-[11.5px] text-gv-fg2",
+		ContentFunc: func() string {
+			cfg := m.Config.Get()
+			if cfg.SyncProvider == keptcore.ProviderWebDAV {
+				if strings.TrimSpace(cfg.GitHubToken) != "" && strings.TrimSpace(cfg.GistID) != "" {
+					return "备用 GitHub Gist 已配置"
+				}
+				return "当前仅配置 WebDAV"
+			}
+			if strings.TrimSpace(cfg.WebDAVURL) != "" {
+				return "备用 WebDAV 已配置"
+			}
+			return "当前仅配置 GitHub Gist"
+		},
+	}
+	syncActionsButtons := core.View{
+		Class: "flex-row flex-wrap items-center gap-2",
+		Children: []core.Node{
+			ui.Button{Text: "测试连接", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
+				m.PersistConfig()
+				m.TestConnection()
+			}},
+			ui.Button{Text: "拉取", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
+				m.PersistConfig()
+				m.PullRemote(false, false)
+			}},
+			ui.Button{Text: "推送", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
+				m.PersistConfig()
+				m.PushRemote(false)
+			}},
+			ui.Button{Text: "保存配置", Variant: ui.ButtonPrimary, Size: ui.SizeSmall, OnPress: func() {
+				m.PersistConfig()
+				m.ToastSuccess("配置已保存", "")
+			}},
+		},
+	}
+	var syncActionsRow core.Node
+	if isMobile {
+		syncActionsRow = core.View{
+			Class:    "px-4 py-3 gap-2.5",
+			Children: []core.Node{syncActionsStatus, syncActionsButtons},
+		}
+	} else {
+		syncActionsRow = core.View{
+			Class:    "flex-row items-center justify-between px-4 py-3",
+			Children: []core.Node{syncActionsStatus, syncActionsButtons},
+		}
+	}
+
 	return core.Scroll{
+		Ref:   firstRef(scrollRef),
 		Class: "flex-1 bg-gv-canvas",
+		StyleFunc: func() core.Style {
+			if isMobile {
+				return core.Style{Padding: core.Edges{Bottom: ui.TabBarInset(cx) + 20}}
+			}
+			return core.Style{}
+		},
 		Children: []core.Node{
 			core.View{
 				Class: func() string {
-					if cx.Env().OS() == core.OSIOS {
-						return "w-full px-4 pt-4 pb-8 gap-5"
+					if isMobile {
+						return "w-full px-4 pt-4 gap-5"
 					}
 					return "w-full max-w-[660px] self-center px-7 pt-6 pb-10 gap-6"
 				}(),
-				Children: []core.Node{
-					core.Text{Class: "text-[22px] font-bold text-gv-fg", Content: "设置"},
+				Children: append(heading,
 					sectionBlock("外观、图标与快捷键", card(
 						settingsRow("界面主题", "即时应用浅色、深色或跟随系统", ui.Select[string]{
 							Style: core.Style{Width: core.Pt(150)},
@@ -942,34 +1065,12 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 						},
 					)),
 					sectionBlock("配置文件（兼容 bookmark-sync-config.json）", card(
-						settingsRow(
-							"导入 / 导出同步配置",
-							"凭据仅保存在本机应用数据目录（权限 0600）",
-							core.View{
-								Class: "flex-row items-center gap-2",
-								Children: append(importControls, ui.Button{
-									Text: "导出…", Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
-									OnPress: func() {
-										cx.ChooseSaveDestination(core.SaveOptions{Name: "bookmark-sync-config.json"}, func(path string, err error) {
-											if err != nil || path == "" {
-												return
-											}
-											data, _ := json.MarshalIndent(m.Config.Get(), "", "  ")
-											if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
-												m.ToastError("导出失败", err.Error())
-												return
-											}
-											m.ToastSuccess("配置已导出", path)
-										})
-									},
-								}),
-							},
-						),
+						configCardChild,
 					)),
 					sectionBlock("同步服务（GistBookmarkSync 协议）", card(
 						settingsRow(
 							"主同步方式",
-							"也可直接点击左下角状态条快速切换",
+							syncSub,
 							ui.Select[keptcore.SyncProvider]{
 								Style: core.Style{Width: core.Pt(156)},
 								Options: []ui.Option[keptcore.SyncProvider]{
@@ -1020,7 +1121,7 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 												},
 											},
 											core.View{Class: "flex-1", Children: []core.Node{
-												ui.Input{Placeholder: "WebDAV 域名（如 pan.example.com）", NoAutoCorrect: true, Value: func() string { return m.Config.Get().WebDAVURL }, OnChange: func(v string) {
+												ui.Input{Placeholder: "pan.example.com", NoAutoCorrect: true, Value: func() string { return m.Config.Get().WebDAVURL }, OnChange: func(v string) {
 													cfg := m.Config.Get(); cfg.WebDAVURL = v; m.Config.Set(cfg)
 												}},
 											}},
@@ -1076,48 +1177,7 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 								m.PersistConfig()
 							},
 						}),
-						core.View{
-							Class: "flex-row items-center justify-between px-4 py-3",
-							Children: []core.Node{
-								core.Text{
-									Class: "text-[11.5px] text-gv-fg2",
-									ContentFunc: func() string {
-										cfg := m.Config.Get()
-										if cfg.SyncProvider == keptcore.ProviderWebDAV {
-											if strings.TrimSpace(cfg.GitHubToken) != "" && strings.TrimSpace(cfg.GistID) != "" {
-												return "备用 GitHub Gist 已配置"
-											}
-											return "当前仅配置 WebDAV"
-										}
-										if strings.TrimSpace(cfg.WebDAVURL) != "" {
-											return "备用 WebDAV 已配置"
-										}
-										return "当前仅配置 GitHub Gist"
-									},
-								},
-								core.View{
-									Class: "flex-row items-center gap-2",
-									Children: []core.Node{
-										ui.Button{Text: "测试连接", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
-											m.PersistConfig()
-											m.TestConnection()
-										}},
-										ui.Button{Text: "拉取", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
-											m.PersistConfig()
-											m.PullRemote(false, false)
-										}},
-										ui.Button{Text: "推送", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
-											m.PersistConfig()
-											m.PushRemote(false)
-										}},
-										ui.Button{Text: "保存配置", Variant: ui.ButtonPrimary, Size: ui.SizeSmall, OnPress: func() {
-											m.PersistConfig()
-											m.ToastSuccess("配置已保存", "")
-										}},
-									},
-								},
-							},
-						},
+						syncActionsRow,
 					)),
 					sectionBlock("剪贴板智能监听", card(
 						settingsRow("自动监听剪贴板链接", "轻量检查 changeCount，仅读取新复制的 URL", ui.Switch{
@@ -1143,74 +1203,30 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 							},
 						}),
 					)),
-					sectionBlock("已隐藏域名（hiddenHosts）", card(
-						core.View{
-							Class: "p-4 gap-3",
-							Children: []core.Node{
-								core.Text{Class: "text-[11.5px] text-gv-fg2", Content: "匹配的域名或内网 IP 默认归入「已隐藏域名」，不出现在「全部书签」中。"},
-								core.View{
-									Class: "flex-row items-center gap-2",
-									Children: []core.Node{
-										core.View{Class: "flex-1", Children: []core.Node{ui.Input{Placeholder: "如 192.168.1.1 或 internal.example", Value: hiddenDraft.Get, OnChange: hiddenDraft.Set}}},
-										ui.Button{Text: "添加", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
-											h := strings.ToLower(strings.TrimSpace(hiddenDraft.Get()))
-											if h == "" {
-												return
-											}
-											cfg := m.Config.Get()
-											cfg.HiddenHosts = append(cfg.HiddenHosts, h)
-											m.Config.Set(cfg)
-											m.PersistConfig()
-											hiddenDraft.Set("")
-										}},
-									},
-								},
-								core.Dynamic(func(*core.Scope) core.Node {
-									hosts := m.Config.Get().HiddenHosts
-									if len(hosts) == 0 {
-										return core.Text{Class: "text-[11.5px] text-gv-fg3", Content: "暂无隐藏域名"}
-									}
-									var chips []core.Node
-									for _, h := range hosts {
-										host := h
-										chips = append(chips, core.View{
-											Class: "flex-row items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-gv-fill",
-											Children: []core.Node{
-												core.Text{Class: "text-[11.5px] font-medium text-gv-fg", Content: host},
-												ui.Button{Icon: lucide.X, Label: "移除", Variant: ui.ButtonGhost, Side: 16, IconSize: 10, OnPress: func() {
-													cfg := m.Config.Get()
-													var next []string
-													for _, item := range cfg.HiddenHosts {
-														if item != host {
-															next = append(next, item)
-														}
-													}
-													cfg.HiddenHosts = next
-													m.Config.Set(cfg)
-													m.PersistConfig()
-												}},
-											},
-										})
-									}
-									return core.View{Class: "flex-row flex-wrap gap-1.5", Children: chips}
-								}),
-							},
-						},
-					)),
-					sectionBlock("关于与更新", card(
+					sectionBlock(func() string {
+						if isMobile {
+							return "关于"
+						}
+						return "关于与更新"
+					}(), card(
 						settingsRow("Kept 版本", "1.0.0 · GitHub: JohnBebee01/kept", core.View{
 							Class: "flex-row items-center gap-2",
-							Children: []core.Node{
-								ui.Button{Text: "Releases", Variant: ui.ButtonGhost, Size: ui.SizeSmall, OnPress: func() {
-									cx.OpenURL("https://github.com/JohnBebee01/kept/releases", nil)
-								}},
-								ui.Button{Text: "检查更新…", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
-									updater.Check(cx)
-								}},
-							},
+							Children: func() []core.Node {
+								items := []core.Node{
+									ui.Button{Text: "Releases", Variant: ui.ButtonGhost, Size: ui.SizeSmall, OnPress: func() {
+										cx.OpenURL("https://github.com/JohnBebee01/kept/releases", nil)
+									}},
+								}
+								if !isMobile {
+									items = append(items, ui.Button{Text: "检查更新…", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
+										updater.Check(cx)
+									}})
+								}
+								return items
+							}(),
 						}),
 					)),
-				},
+				),
 			},
 		},
 	}

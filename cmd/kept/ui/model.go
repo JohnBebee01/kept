@@ -22,7 +22,6 @@ const (
 	FilterInbox      FilterKind = "inbox"
 	FilterRecent     FilterKind = "recent"
 	FilterDuplicates FilterKind = "duplicates"
-	FilterHidden     FilterKind = "hidden"
 	FilterFolder     FilterKind = "folder"
 )
 
@@ -497,8 +496,6 @@ func (m *AppModel) CurrentTitle() string {
 		return "最近添加"
 	case FilterDuplicates:
 		return "重复与整理"
-	case FilterHidden:
-		return "已隐藏域名"
 	case FilterFolder:
 		parts := keptcore.SplitFolderPath(f.FolderPath)
 		if len(parts) > 0 {
@@ -511,25 +508,7 @@ func (m *AppModel) CurrentTitle() string {
 }
 
 func (m *AppModel) VisibleCount() int {
-	cfg := m.Config.Get()
-	n := 0
-	for _, b := range m.AllBookmarks.Get() {
-		if !cfg.IsHiddenURL(b.URL) {
-			n++
-		}
-	}
-	return n
-}
-
-func (m *AppModel) HiddenCount() int {
-	cfg := m.Config.Get()
-	n := 0
-	for _, b := range m.AllBookmarks.Get() {
-		if cfg.IsHiddenURL(b.URL) {
-			n++
-		}
-	}
-	return n
+	return len(m.AllBookmarks.Get())
 }
 
 func (m *AppModel) RecentCount() int {
@@ -567,7 +546,6 @@ func (m *AppModel) InboxEntries() []keptcore.ClipboardEntry {
 
 func (m *AppModel) FilteredBookmarks() []keptcore.BookmarkItem {
 	all := m.AllBookmarks.Get()
-	cfg := m.Config.Get()
 	meta := m.Metadata.Get()
 	dups := m.DuplicateMap.Get()
 	f := m.Filter.Get()
@@ -575,11 +553,7 @@ func (m *AppModel) FilteredBookmarks() []keptcore.BookmarkItem {
 	var list []keptcore.BookmarkItem
 	switch f.Kind {
 	case FilterAll:
-		for _, b := range all {
-			if !cfg.IsHiddenURL(b.URL) {
-				list = append(list, b)
-			}
-		}
+		list = append(list, all...)
 	case FilterRecent:
 		cutoff := time.Now().Add(-7 * 24 * time.Hour)
 		for _, b := range all {
@@ -590,12 +564,6 @@ func (m *AppModel) FilteredBookmarks() []keptcore.BookmarkItem {
 	case FilterDuplicates:
 		for _, b := range all {
 			if dups[keptcore.CanonicalURLKey(b.URL)] {
-				list = append(list, b)
-			}
-		}
-	case FilterHidden:
-		for _, b := range all {
-			if cfg.IsHiddenURL(b.URL) {
 				list = append(list, b)
 			}
 		}
@@ -816,6 +784,26 @@ func (m *AppModel) ConfirmDanger(title, message, confirmLabel string, onConfirm 
 		mainMsg = message[:idx]
 		detail = strings.TrimSpace(message[idx+1:])
 	}
+	if m.WindowScope != nil && m.WindowScope.Env().OS() == core.OSIOS {
+		msg := mainMsg
+		if detail != "" {
+			msg = mainMsg + "\n" + detail
+		}
+		m.WindowScope.ShowAlert(core.AlertConfig{
+			Title:   title,
+			Message: msg,
+			Sheet:   true,
+			Actions: []core.AlertAction{
+				{Label: confirmLabel, Role: core.AlertDestructive},
+				{Label: "取消", Role: core.AlertCancel},
+			},
+		}, func(idx int) {
+			if idx == 0 && onConfirm != nil {
+				onConfirm()
+			}
+		})
+		return
+	}
 	m.ConfirmState.Set(&ConfirmDialogState{
 		Title:        title,
 		Message:      mainMsg,
@@ -886,31 +874,6 @@ func prependRecentFolder(existing []string, path string, max int) []string {
 		}
 	}
 	return out
-}
-
-func (m *AppModel) ToggleHiddenHost(rawURL string) {
-	host := keptcore.BookmarkItem{URL: rawURL}.Host()
-	if host == "" {
-		return
-	}
-	cfg := m.Config.Get()
-	if cfg.IsHiddenURL(rawURL) {
-		filtered := cfg.HiddenHosts[:0]
-		for _, h := range cfg.HiddenHosts {
-			if strings.ToLower(strings.TrimSpace(h)) != host {
-				filtered = append(filtered, h)
-			}
-		}
-		cfg.HiddenHosts = filtered
-		m.Config.Set(cfg)
-		m.PersistConfig()
-		m.ToastInfo("已取消隐藏域名", host)
-	} else {
-		cfg.HiddenHosts = append(cfg.HiddenHosts, host)
-		m.Config.Set(cfg)
-		m.PersistConfig()
-		m.ToastInfo("已隐藏域名", host)
-	}
 }
 
 func (m *AppModel) SubmitFolderModal() {
@@ -1185,23 +1148,6 @@ func (m *AppModel) SetShowFavicons(on bool) {
 		m.Favicons.SetEnabled(on)
 	}
 	m.FaviconTick.Set(m.FaviconTick.Get() + 1)
-}
-
-func (m *AppModel) HideHost(host string) {
-	clean := strings.ToLower(strings.TrimSpace(host))
-	if clean == "" {
-		return
-	}
-	cfg := m.Config.Get()
-	for _, h := range cfg.HiddenHosts {
-		if strings.ToLower(strings.TrimSpace(h)) == clean {
-			return
-		}
-	}
-	cfg.HiddenHosts = append(cfg.HiddenHosts, clean)
-	m.Config.Set(cfg)
-	m.PersistConfig()
-	m.ToastSuccess("已隐藏域名", clean)
 }
 
 func (m *AppModel) DedupeGroup(group keptcore.DuplicateGroup) {
@@ -1735,7 +1681,7 @@ func (m *AppModel) ImportConfigFromPath(path string) {
 	}
 	m.Config.Set(cfg)
 	m.restartScheduledPull()
-	m.ToastSuccess("已导入配置", fmt.Sprintf("%s · 已加载 %d 个隐藏域名", cfg.SyncProvider.DisplayName(), len(cfg.HiddenHosts)))
+	m.ToastSuccess("已导入配置", cfg.SyncProvider.DisplayName())
 }
 
 func (m *AppModel) DownloadsConfigPath() string {
