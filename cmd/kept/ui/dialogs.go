@@ -217,65 +217,92 @@ func quickPreviewDialog(cx *core.Scope, m *AppModel) core.Node {
 				m.PreviewModal.Set(nil)
 			}
 		},
-		TitleFunc: func() string {
-			if t := m.ModalTitle.Get(); t != "" {
-				return t
-			}
-			if p := m.PreviewModal.Get(); p != nil && p.Title != "" {
-				return p.Title
-			}
-			return "预览后收藏（内置 WebKit）"
-		},
-		Style: core.Style{Width: core.Pt(920), MaxWidth: core.Pct(94), MaxHeight: core.Pct(90)},
+		Style: core.Style{Width: core.Pt(920), MaxWidth: core.Pct(94), MaxHeight: core.Pct(92), Padding: core.All(14)},
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				target := m.PreviewModal.Get()
 				if target == nil {
 					return nil
 				}
+				isAlreadySaved := func() bool {
+					u := m.ModalNavURL.Get()
+					if u == "" {
+						u = target.URL
+					}
+					norm, ok := keptcore.NormalizeHTTPURL(u)
+					if !ok {
+						return false
+					}
+					return keptcore.ExistingURLKeys(m.Nodes.Get())[keptcore.CanonicalURLKey(norm)]
+				}
 				return core.View{
 					Class: "gap-2.5",
 					Children: []core.Node{
+						// Single compact Safari-style top bar (replaces redundant Title + URL bar + empty Footer)
 						core.View{
-							Class: "flex-row items-center gap-1.5",
+							Class: "flex-row items-center gap-2",
 							Children: []core.Node{
-								ui.Button{Icon: lucide.ChevronLeft, Label: "后退", Variant: ui.ButtonGhost, Side: 26, IconSize: 14,
-									Disabled: func() bool { return !m.ModalBack.Get() }, OnPress: m.ModalWebRef.GoBack},
-								ui.Button{Icon: lucide.ChevronRight, Label: "前进", Variant: ui.ButtonGhost, Side: 26, IconSize: 14,
-									Disabled: func() bool { return !m.ModalFwd.Get() }, OnPress: m.ModalWebRef.GoForward},
-								ui.Button{Icon: lucide.RotateCw, Label: "刷新", Variant: ui.ButtonGhost, Side: 26, IconSize: 14,
-									Busy: m.ModalLoad.Get, OnPress: m.ModalWebRef.Reload},
-								core.Text{MaxLines: 1, Class: "flex-1 text-[11.5px] text-gv-fg2 px-2", ContentFunc: func() string {
-									if u := m.ModalNavURL.Get(); u != "" {
-										return u
-									}
-									return target.URL
-								}},
-								ui.Button{Icon: lucide.Copy, Label: "复制链接", Variant: ui.ButtonGhost, Side: 26, IconSize: 14,
-									OnPress: func() {
-										u := m.ModalNavURL.Get()
-										if u == "" {
-											u = target.URL
-										}
-										cx.SetClipboard(u)
-										m.ToastInfo("已复制当前页面链接", u)
-									}},
-								ui.Button{Icon: lucide.ExternalLink, Label: "默认浏览器打开", Variant: ui.ButtonGhost, Side: 26, IconSize: 14,
-									OnPress: func() {
-										u := m.ModalNavURL.Get()
-										if u == "" {
-											u = target.URL
-										}
-										cx.OpenURL(u, nil)
-									}},
+								core.View{
+									Class: "flex-row items-center gap-0.5",
+									Children: []core.Node{
+										ui.Button{Icon: lucide.ChevronLeft, Label: "后退", Variant: ui.ButtonGhost, Side: 28, IconSize: 14,
+											Disabled: func() bool { return !m.ModalBack.Get() }, OnPress: m.ModalWebRef.GoBack},
+										ui.Button{Icon: lucide.ChevronRight, Label: "前进", Variant: ui.ButtonGhost, Side: 28, IconSize: 14,
+											Disabled: func() bool { return !m.ModalFwd.Get() }, OnPress: m.ModalWebRef.GoForward},
+										ui.Button{Icon: lucide.RotateCw, Label: "刷新", Variant: ui.ButtonGhost, Side: 28, IconSize: 14,
+											Busy: m.ModalLoad.Get, OnPress: m.ModalWebRef.Reload},
+									},
+								},
+								// Rounded pill address bar
+								core.View{
+									Class: "flex-1 flex-row items-center gap-1.5 h-[30px] pl-3 pr-1 rounded-full bg-gv-fill border border-gv-line-soft",
+									Children: []core.Node{
+										icon(lucide.Globe(), 12, "text-gv-fg3"),
+										core.Text{MaxLines: 1, Class: "flex-1 text-[12px] text-gv-fg2", ContentFunc: func() string {
+											if u := m.ModalNavURL.Get(); u != "" {
+												return u
+											}
+											return target.URL
+										}},
+										ui.Button{Icon: lucide.Copy, Label: "复制链接", Variant: ui.ButtonGhost, Side: 24, IconSize: 12,
+											Tint: func() core.Color { return themeColor(cx, "gv-fg2") },
+											OnPress: func() {
+												u := m.ModalNavURL.Get()
+												if u == "" {
+													u = target.URL
+												}
+												cx.SetClipboard(u)
+												m.ToastInfo("已复制当前页面链接", u)
+											}},
+										ui.Button{Icon: lucide.ExternalLink, Label: "默认浏览器打开", Variant: ui.ButtonGhost, Side: 24, IconSize: 12,
+											Tint: func() core.Color { return themeColor(cx, "gv-fg2") },
+											OnPress: func() {
+												u := m.ModalNavURL.Get()
+												if u == "" {
+													u = target.URL
+												}
+												cx.OpenURL(u, nil)
+											}},
+									},
+								},
+								ui.Button{Icon: lucide.X, Label: "关闭预览", Variant: ui.ButtonGhost, Side: 28, IconSize: 15,
+									Tint: func() core.Color { return themeColor(cx, "gv-fg2") },
+									OnPress: func() { m.PreviewModal.Set(nil) }},
 							},
 						},
+						// WebKit preview surface (taller when bookmark is already saved!)
 						core.View{
-							Class: "border border-gv-line rounded-[9px] overflow-hidden",
+							Class: "border border-gv-line rounded-[10px] overflow-hidden",
 							StyleFunc: func() core.Style {
-								h := core.Points(320)
+								h := core.Points(400)
+								if isAlreadySaved() {
+									h = 500
+								}
 								if cx.Env().OS() == core.OSIOS {
-									h = 260
+									h = 280
+									if isAlreadySaved() {
+										h = 420
+									}
 								}
 								return core.Style{Height: core.Pt(h), FlexShrink: core.NoShrink}
 							},
@@ -323,37 +350,31 @@ func quickPreviewDialog(cx *core.Scope, m *AppModel) core.Node {
 								},
 							},
 						},
-						// Docked quick-save bar directly below the WebKit preview!
-						core.View{
-							Class: "p-3 rounded-[10px] bg-gv-fill border border-gv-line gap-2.5",
-							Children: []core.Node{
-								core.View{
-									Class: "flex-row items-center gap-2",
+						// Save dock ONLY shows when previewing a NEW unbookmarked URL!
+						core.Show{
+							When: func() bool { return !isAlreadySaved() },
+							Then: func(cx *core.Scope) core.Node {
+								return core.View{
+									Class: "p-3 rounded-[10px] bg-gv-fill border border-gv-line gap-2",
 									Children: []core.Node{
-										core.View{Class: "flex-1", Children: []core.Node{
-											ui.Input{Placeholder: "网页标题（加载完成后自动填入）", Value: m.QuickTitle.Get, OnChange: m.QuickTitle.Set},
-										}},
-										ui.Button{Text: "确认收藏", Icon: lucide.BookmarkPlus, Variant: ui.ButtonPrimary, OnPress: confirmSave},
+										core.View{
+											Class: "flex-row items-center gap-2",
+											Children: []core.Node{
+												core.View{Class: "flex-1", Children: []core.Node{
+													ui.Input{Placeholder: "网页标题（加载完成后自动填入）", Value: m.QuickTitle.Get, OnChange: m.QuickTitle.Set},
+												}},
+												ui.Button{Text: "取消", Variant: ui.ButtonSecondary, OnPress: func() { m.PreviewModal.Set(nil) }},
+												ui.Button{Text: "确认收藏", Icon: lucide.BookmarkPlus, Variant: ui.ButtonPrimary, OnPress: confirmSave},
+											},
+										},
+										folderPickerWidget(cx, m, m.QuickFolder, 148),
 									},
-								},
-								folderPickerWidget(cx, m, m.QuickFolder, 160),
-								core.Show{
-									When: func() bool {
-										norm, ok := keptcore.NormalizeHTTPURL(m.ModalNavURL.Get())
-										return ok && keptcore.ExistingURLKeys(m.Nodes.Get())[keptcore.CanonicalURLKey(norm)]
-									},
-									Then: func(*core.Scope) core.Node {
-										return core.Text{Class: "text-[11px] font-medium text-gv-warn", Content: "⚠ 书签库中已存在此链接"}
-									},
-								},
+								}
 							},
 						},
 					},
 				}
 			}),
-		},
-		Footer: []core.Node{
-			ui.Button{Text: "关闭", Variant: ui.ButtonSecondary, OnPress: func() { m.PreviewModal.Set(nil) }},
 		},
 	}
 }
