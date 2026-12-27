@@ -13,10 +13,13 @@ import (
 func MainWindowView(cx *core.Scope, m *AppModel) core.Node {
 	cx.SetTheme(KeptTheme())
 	m.ApplyAppearance(cx)
+	m.WindowScope = cx
+	if cx.Env().OS() == core.OSIOS {
+		return mobileShellView(cx, m)
+	}
 	if cx.Env().OS() == core.OSMacOS {
 		desktop.SetTitleBar(cx, desktop.TitleBarHidden, titleBarHeight)
 	}
-	m.WindowScope = cx
 	bindShortcuts(cx, m)
 	m.RegisterGlobalShortcut()
 

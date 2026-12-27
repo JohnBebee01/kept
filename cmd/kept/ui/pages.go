@@ -867,28 +867,38 @@ func settingsView(cx *core.Scope, m *AppModel) core.Node {
 								m.ToastInfo("已清除网站图标缓存", "")
 							},
 						}),
-						settingsRow("全局快速收藏热键", "在任意应用中按 ⌘⇧B 读取剪贴板并预览收藏", ui.Switch{
-							Checked: func() bool { return m.Metadata.Get().GlobalHotkeyEnabled },
-							OnChange: func(on bool) {
-								m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
-									p.GlobalHotkeyEnabled = on
-									return p
+						core.Show{
+							When: func() bool { return cx.Env().OS() != core.OSIOS },
+							Then: func(*core.Scope) core.Node {
+								return settingsRow("全局快速收藏热键", "在任意应用中按 ⌘⇧B 读取剪贴板并预览收藏", ui.Switch{
+									Checked: func() bool { return m.Metadata.Get().GlobalHotkeyEnabled },
+									OnChange: func(on bool) {
+										m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+											p.GlobalHotkeyEnabled = on
+											return p
+										})
+										m.RegisterGlobalShortcut()
+									},
 								})
-								m.RegisterGlobalShortcut()
 							},
-						}),
-						settingsRow("显示菜单栏图标", "关闭窗口后仍可从顶部菜单栏快速收藏", ui.Switch{
-							Checked: func() bool { return m.Metadata.Get().ShowTrayIcon },
-							OnChange: func(on bool) {
-								m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
-									p.ShowTrayIcon = on
-									return p
+						},
+						core.Show{
+							When: func() bool { return cx.Env().OS() != core.OSIOS },
+							Then: func(*core.Scope) core.Node {
+								return settingsRow("显示菜单栏图标", "关闭窗口后仍可从顶部菜单栏快速收藏", ui.Switch{
+									Checked: func() bool { return m.Metadata.Get().ShowTrayIcon },
+									OnChange: func(on bool) {
+										m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+											p.ShowTrayIcon = on
+											return p
+										})
+										if m.OnToggleTray != nil {
+											m.OnToggleTray(on)
+										}
+									},
 								})
-								if m.OnToggleTray != nil {
-									m.OnToggleTray(on)
-								}
 							},
-						}),
+						},
 					)),
 					sectionBlock("配置文件（兼容 bookmark-sync-config.json）", card(
 						settingsRow(

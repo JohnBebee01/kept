@@ -226,7 +226,7 @@ func quickPreviewDialog(cx *core.Scope, m *AppModel) core.Node {
 			}
 			return "预览后收藏（内置 WebKit）"
 		},
-		Style: core.Style{Width: core.Pt(920), MaxWidth: core.Pct(94)},
+		Style: core.Style{Width: core.Pt(920), MaxWidth: core.Pct(94), MaxHeight: core.Pct(90)},
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				target := m.PreviewModal.Get()
@@ -272,13 +272,19 @@ func quickPreviewDialog(cx *core.Scope, m *AppModel) core.Node {
 						},
 						core.View{
 							Class: "border border-gv-line rounded-[9px] overflow-hidden",
-							Style: core.Style{Height: core.Pt(440)},
+							StyleFunc: func() core.Style {
+								h := core.Points(320)
+								if cx.Env().OS() == core.OSIOS {
+									h = 260
+								}
+								return core.Style{Height: core.Pt(h), FlexShrink: core.NoShrink}
+							},
 							Children: []core.Node{
 								core.WebView{
 									Ref:                 &m.ModalWebRef,
 									Source:              core.WebSrc(target.URL),
 									BackForwardGestures: true,
-									Style:               core.Style{FlexGrow: 1, Height: core.Pt(440)},
+									Style:               core.Style{FlexGrow: 1},
 									OnLoadStart: func(nav core.WebNavigation) {
 										m.ModalLoad.Set(true)
 										if nav.URL != "" {
