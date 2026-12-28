@@ -155,6 +155,10 @@ func cleanupHealthView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core
 										ui.Button{Text: "编辑", Variant: ui.ButtonSecondary, Size: ui.SizeSmall, OnPress: func() {
 											m.StartEdit(b)
 										}},
+										ui.Button{Icon: lucide.Trash, Label: "删除书签", Variant: ui.ButtonGhost, Side: 26, IconSize: 14,
+											Tint: func() core.Color { return themeColor(cx, "gv-danger") }, OnPress: func() {
+												m.DeleteBookmark(b)
+											}},
 									},
 								})
 							}
@@ -493,6 +497,32 @@ func deadLinkCheckerSection(cx *core.Scope, m *AppModel) core.Node {
 
 func versionsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node {
 	isMobile := cx.Env().OS() == core.OSIOS
+	remoteEditing := core.NewSignal(cx, false)
+	remoteSelected := core.NewSignalFunc(cx, map[string]bool{}, neverEqual[map[string]bool])
+	snapEditing := core.NewSignal(cx, false)
+	snapSelected := core.NewSignalFunc(cx, map[string]bool{}, neverEqual[map[string]bool])
+	cloneSel := func(src map[string]bool) map[string]bool {
+		dst := make(map[string]bool, len(src))
+		for k, v := range src {
+			if v {
+				dst[k] = true
+			}
+		}
+		return dst
+	}
+	selCircle := func(selected bool) core.Node {
+		if selected {
+			return core.View{
+				Class: "w-[20px] h-[20px] rounded-full bg-gv-accent items-center justify-center shrink-0",
+				Children: []core.Node{
+					icon(lucide.Check(), 12, "text-white"),
+				},
+			}
+		}
+		return core.View{
+			Class: "w-[20px] h-[20px] rounded-full border-[1.5px] border-gv-line-strong shrink-0",
+		}
+	}
 	diffCard := func(cx *core.Scope) core.Node {
 		diff := m.DiffData.Get()
 		if diff == nil {
@@ -563,8 +593,19 @@ func versionsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node
 			header,
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				versions := m.RemoteVersions.Get()
+				editing := remoteEditing.Get()
+				selMap := remoteSelected.Get()
+				isWebDAV := m.Config.Get().SyncProvider == keptcore.ProviderWebDAV
+				selFiles := make([]string, 0)
+				for _, v := range versions {
+					if selMap[v.File] {
+						selFiles = append(selFiles, v.File)
+					}
+				}
+				allSelected := len(versions) > 0 && len(selFiles) == len(versions)
+
 				var rows []core.Node
-				if m.Config.Get().SyncProvider != keptcore.ProviderWebDAV {
+				if !isWebDAV {
 					rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "当前为 GitHub Gist 模式，远端历史版本仅在 WebDAV 模式下可用。"})
 				} else if len(versions) == 0 {
 					rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "暂无远端版本记录，推送一次后会自动创建版本快照。"})
@@ -578,6 +619,33 @@ func versionsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node
 						sub := ts
 						if entry.Count > 0 {
 							sub = fmt.Sprintf("%s · %d 条书签", ts, entry.Count)
+						}
+						if editing {
+							rows = append(rows, core.View{
+								Role:  core.RoleButton,
+								Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill",
+								OnPress: func(core.PressEvent) {
+									next := cloneSel(remoteSelected.Get())
+									if next[entry.File] {
+										delete(next, entry.File)
+									} else {
+										next[entry.File] = true
+									}
+									remoteSelected.Set(next)
+								},
+								Children: []core.Node{
+									selCircle(selMap[entry.File]),
+									categoryBadge(lucide.ArchiveRestore, 0x8860c5, 28),
+									core.View{
+										Class: "flex-1 gap-0.5 overflow-hidden",
+										Children: []core.Node{
+											core.Text{Class: "text-[13px] font-semibold text-gv-fg", Content: fmt.Sprintf("版本 #%d", entry.DisplaySeq())},
+											core.Text{MaxLines: 1, Class: "text-[11.5px] text-gv-fg2", Content: sub},
+										},
+									},
+								},
+							})
+							continue
 						}
 						rows = append(rows, core.View{
 							Class: "flex-row items-center gap-3 px-4 py-3",
@@ -598,16 +666,117 @@ func versionsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node
 						})
 					}
 				}
-				return sectionBlock(fmt.Sprintf("WebDAV 远端版本（%d）", len(versions)), card(rows...))
+				headerKids := []core.Node{
+					core.Text{Class: "text-[12px] font-semibold text-gv-fg2 pl-1", Content: fmt.Sprintf("WebDAV 远端版本（%d）", len(versions))},
+				}
+				if isWebDAV && len(versions) > 0 {
+					if editing {
+						allLabel := "全选"
+						if allSelected {
+							allLabel = "取消全选"
+						}
+						headerKids = append(headerKids, core.View{
+							Class: "flex-row items-center gap-1.5",
+							Children: []core.Node{
+								ui.Button{
+									Text: allLabel, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+									OnPress: func() {
+										if allSelected {
+											remoteSelected.Set(map[string]bool{})
+											return
+										}
+										next := make(map[string]bool, len(versions))
+										for _, v := range versions {
+											next[v.File] = true
+										}
+										remoteSelected.Set(next)
+									},
+								},
+								ui.Button{
+									Text: fmt.Sprintf("删除已选 (%d)", len(selFiles)), Icon: lucide.Trash, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+									Disabled: func() bool { return len(selFiles) == 0 || m.VersionsBusy.Get() },
+									Tint:     func() core.Color { return themeColor(cx, "gv-danger") },
+									OnPress: func() {
+										m.DeleteRemoteVersions(selFiles, func() {
+											remoteEditing.Set(false)
+											remoteSelected.Set(map[string]bool{})
+										})
+									},
+								},
+								ui.Button{
+									Text: "取消", Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+									OnPress: func() {
+										remoteEditing.Set(false)
+										remoteSelected.Set(map[string]bool{})
+									},
+								},
+							},
+						})
+					} else {
+						headerKids = append(headerKids, ui.Button{
+							Text: "选择", Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+							OnPress: func() {
+								snapEditing.Set(false)
+								snapSelected.Set(map[string]bool{})
+								remoteSelected.Set(map[string]bool{})
+								remoteEditing.Set(true)
+							},
+						})
+					}
+				}
+				return core.View{
+					Class: "gap-1.5",
+					Children: []core.Node{
+						core.View{Class: "flex-row items-center justify-between gap-2", Children: headerKids},
+						card(rows...),
+					},
+				}
 			}),
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				snaps := m.Metadata.Get().LocalSnapshots
+				editing := snapEditing.Get()
+				selMap := snapSelected.Get()
+				selIDs := make([]string, 0)
+				for _, s := range snaps {
+					if selMap[s.ID] {
+						selIDs = append(selIDs, s.ID)
+					}
+				}
+				allSelected := len(snaps) > 0 && len(selIDs) == len(snaps)
+
 				var rows []core.Node
 				if len(snaps) == 0 {
 					rows = append(rows, core.Text{Class: "text-[12.5px] text-gv-fg2 p-4", Content: "合并或恢复版本前，系统会自动生成本地回滚快照。"})
 				} else {
 					for _, s := range snaps {
 						snap := s
+						if editing {
+							rows = append(rows, core.View{
+								Role:  core.RoleButton,
+								Class: "flex-row items-center gap-3 px-4 py-3 active:bg-gv-fill",
+								OnPress: func(core.PressEvent) {
+									next := cloneSel(snapSelected.Get())
+									if next[snap.ID] {
+										delete(next, snap.ID)
+									} else {
+										next[snap.ID] = true
+									}
+									snapSelected.Set(next)
+								},
+								Children: []core.Node{
+									selCircle(selMap[snap.ID]),
+									categoryBadge(lucide.HardDrive, 0x5c708a, 28),
+									core.View{
+										Class: "flex-1 gap-0.5 overflow-hidden",
+										Children: []core.Node{
+											core.Text{MaxLines: 1, Class: "text-[13px] font-semibold text-gv-fg", Content: snap.Label},
+											core.Text{MaxLines: 1, Class: "text-[11.5px] text-gv-fg2", Content: fmt.Sprintf("%s · %d 条书签", snap.CreatedAt.Local().Format("2006-01-02 15:04"), snap.Count)},
+										},
+									},
+								},
+							})
+							continue
+						}
 						rows = append(rows, core.View{
 							Class: "flex-row items-center gap-3 px-4 py-3",
 							Children: []core.Node{
@@ -627,7 +796,71 @@ func versionsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node
 						})
 					}
 				}
-				return sectionBlock(fmt.Sprintf("本地安全快照（%d）", len(snaps)), card(rows...))
+				headerKids := []core.Node{
+					core.Text{Class: "text-[12px] font-semibold text-gv-fg2 pl-1", Content: fmt.Sprintf("本地安全快照（%d）", len(snaps))},
+				}
+				if len(snaps) > 0 {
+					if editing {
+						allLabel := "全选"
+						if allSelected {
+							allLabel = "取消全选"
+						}
+						headerKids = append(headerKids, core.View{
+							Class: "flex-row items-center gap-1.5",
+							Children: []core.Node{
+								ui.Button{
+									Text: allLabel, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+									OnPress: func() {
+										if allSelected {
+											snapSelected.Set(map[string]bool{})
+											return
+										}
+										next := make(map[string]bool, len(snaps))
+										for _, s := range snaps {
+											next[s.ID] = true
+										}
+										snapSelected.Set(next)
+									},
+								},
+								ui.Button{
+									Text: fmt.Sprintf("删除已选 (%d)", len(selIDs)), Icon: lucide.Trash, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+									Disabled: func() bool { return len(selIDs) == 0 },
+									Tint:     func() core.Color { return themeColor(cx, "gv-danger") },
+									OnPress: func() {
+										m.DeleteLocalSnapshots(selIDs, func() {
+											snapEditing.Set(false)
+											snapSelected.Set(map[string]bool{})
+										})
+									},
+								},
+								ui.Button{
+									Text: "取消", Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+									OnPress: func() {
+										snapEditing.Set(false)
+										snapSelected.Set(map[string]bool{})
+									},
+								},
+							},
+						})
+					} else {
+						headerKids = append(headerKids, ui.Button{
+							Text: "选择", Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+							OnPress: func() {
+								remoteEditing.Set(false)
+								remoteSelected.Set(map[string]bool{})
+								snapSelected.Set(map[string]bool{})
+								snapEditing.Set(true)
+							},
+						})
+					}
+				}
+				return core.View{
+					Class: "gap-1.5",
+					Children: []core.Node{
+						core.View{Class: "flex-row items-center justify-between gap-2", Children: headerKids},
+						card(rows...),
+					},
+				}
 			}),
 		}
 		if isMobile {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestCompressionRoundTripAndCompat(t *testing.T) {
@@ -260,5 +262,209 @@ func TestHealthHelpers(t *testing.T) {
 	}
 	if hosts := FindUnhiddenPrivateHosts(nodes, DefaultSyncConfig()); len(hosts) != 1 || hosts[0].Host != "10.168.1.188" {
 		t.Fatalf("unexpected lan hosts: %+v", hosts)
+	}
+}
+
+func TestWebDAVConcurrentETagAndImmutableVersions(t *testing.T) {
+	type fileEntry struct {
+		body []byte
+		etag string
+	}
+	var mu sync.Mutex
+	files := map[string]fileEntry{}
+	etagSeq := 0
+	nextETag := func() string {
+		etagSeq++
+		return fmt.Sprintf(`"v%d"`, etagSeq)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/")
+		switch r.Method {
+		case "MKCOL":
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			mu.Lock()
+			f, ok := files[p]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", f.etag)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(f.body)
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+			ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match"))
+			mu.Lock()
+			cur, exists := files[p]
+			if ifNoneMatch == "*" && exists {
+				mu.Unlock()
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			if ifMatch != "" && exists && cur.etag != ifMatch {
+				mu.Unlock()
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			files[p] = fileEntry{body: body, etag: nextETag()}
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodDelete:
+			mu.Lock()
+			delete(files, p)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewWebDAVClient()
+	cfg := SyncConfig{SyncProvider: ProviderWebDAV, WebDAVURL: srv.URL}
+	ctx := context.Background()
+
+	nodesA := []SyncNode{{ID: "a-1", Title: "Alpha", URL: "https://a.example"}}
+	nodesB := []SyncNode{{ID: "b-1", Title: "Beta", URL: "https://b.example"}}
+	nodesC := []SyncNode{{ID: "c-1", Title: "Gamma", URL: "https://c.example"}}
+
+	// Simulate 3 clients (macOS, iOS, Chrome) pushing concurrently.
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for _, set := range [][]SyncNode{nodesA, nodesB, nodesC} {
+		wg.Add(1)
+		go func(n []SyncNode) {
+			defer wg.Done()
+			if _, err := client.PushBookmarks(ctx, cfg, n, true); err != nil {
+				errs <- err
+			}
+		}(set)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent push failed: %v", err)
+	}
+
+	versions, err := client.ListVersions(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 3 {
+		t.Fatalf("expected all 3 concurrent versions preserved in index.json, got %d: %+v", len(versions), versions)
+	}
+	seenFiles := map[string]bool{}
+	for _, v := range versions {
+		if seenFiles[v.File] {
+			t.Fatalf("duplicate version filename: %s", v.File)
+		}
+		seenFiles[v.File] = true
+		if v.DisplaySeq() <= 0 {
+			t.Fatalf("invalid DisplaySeq for %s: %d", v.File, v.DisplaySeq())
+		}
+		// Ensure DisplaySeq ignores random hex digits in bookmark-N-xxxx.json.
+		legacy := WebDavVersionEntry{File: "bookmark-4-a9f2.json"}
+		if legacy.DisplaySeq() != 4 {
+			t.Fatalf("DisplaySeq parsed wrong seq for bookmark-4-a9f2.json: %d", legacy.DisplaySeq())
+		}
+	}
+
+	// Verify idempotent push skips when content matches semantically (different IDs).
+	latest, err := client.PullBookmarks(ctx, cfg, WebDAVBookmarksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shuffled := CloneNodes(latest.Bookmarks)
+	for i := range shuffled {
+		shuffled[i].ID = "different-id-" + fmt.Sprint(i)
+	}
+	res, err := client.PushBookmarks(ctx, cfg, shuffled, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Skipped {
+		t.Fatalf("expected push to be skipped for semantically identical content")
+	}
+
+	// Verify bulk DeleteVersions works with ETag enabled.
+	delCount, err := client.DeleteVersions(ctx, cfg, []string{versions[0].File, versions[1].File})
+	if err != nil || delCount != 2 {
+		t.Fatalf("DeleteVersions failed: deleted=%d err=%v", delCount, err)
+	}
+	remaining, err := client.ListVersions(ctx, cfg)
+	if err != nil || len(remaining) != 1 {
+		t.Fatalf("expected 1 remaining version, got %d err=%v", len(remaining), err)
+	}
+}
+
+func TestComputeContentHashIgnoresIDsAndOrder(t *testing.T) {
+	a := []SyncNode{
+		{ID: "id-1", Title: "Folder", Children: []SyncNode{
+			{ID: "b-1", Title: "Alpha", URL: "https://a.example"},
+			{ID: "b-2", Title: "Beta", URL: "https://b.example"},
+		}},
+		{ID: "id-empty", Title: "Empty", Children: nil},
+	}
+	b := []SyncNode{
+		{ID: "other-empty", Title: "Empty", Children: []SyncNode{}},
+		{ID: "other-folder", Title: "Folder", Children: []SyncNode{
+			{ID: "x-2", Title: "Beta", URL: "https://b.example"},
+			{ID: "x-1", Title: "Alpha", URL: "https://a.example"},
+		}},
+	}
+	ha, err := ComputeContentHash(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb, err := ComputeContentHash(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ha != hb {
+		t.Fatalf("expected identical canonical hash, got %s vs %s", ha, hb)
+	}
+
+	c := CloneNodes(b)
+	c[1].Children[0].Title = "Beta Renamed"
+	hc, err := ComputeContentHash(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hc == ha {
+		t.Fatalf("expected different hash after title rename")
+	}
+}
+
+func TestFilterTombstones(t *testing.T) {
+	now := time.Now()
+	nodes := []SyncNode{
+		{
+			ID:    "f1",
+			Title: "书签栏",
+			Children: []SyncNode{
+				{ID: "b1", Title: "Keep", URL: "https://keep.example.com"},
+				{ID: "b2", Title: "Dead", URL: "https://dead.example.com/"},
+				{
+					ID:    "f2",
+					Title: "Temp",
+					Children: []SyncNode{
+						{ID: "b3", Title: "InsideDeadFolder", URL: "https://inside.example.com"},
+					},
+				},
+			},
+		},
+	}
+	filtered := FilterTombstones(
+		nodes,
+		map[string]time.Time{CanonicalURLKey("https://dead.example.com"): now},
+		map[string]time.Time{"书签栏 / Temp": now},
+	)
+	items := FlattenBookmarks(filtered)
+	if len(items) != 1 || items[0].URL != "https://keep.example.com" {
+		t.Fatalf("expected only keep.example.com, got %+v", items)
 	}
 }

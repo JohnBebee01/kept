@@ -193,13 +193,16 @@ func (v WebDavVersionEntry) DisplaySeq() int {
 	if v.Seq > 0 {
 		return v.Seq
 	}
-	digits := strings.Map(func(r rune) rune {
+	name := strings.TrimPrefix(v.File, "bookmark-")
+	var digits strings.Builder
+	for _, r := range name {
 		if r >= '0' && r <= '9' {
-			return r
+			digits.WriteRune(r)
+		} else {
+			break
 		}
-		return -1
-	}, v.File)
-	if i, err := strconv.Atoi(digits); err == nil {
+	}
+	if i, err := strconv.Atoi(digits.String()); err == nil {
 		return i
 	}
 	return 0
@@ -376,11 +379,14 @@ func (e ClipboardEntry) Host() string {
 type LocalMetadata struct {
 	Notes                       map[string]string    `json:"notes"`
 	AddedAt                     map[string]time.Time `json:"addedAt"`
+	DeletedURLs                 map[string]time.Time `json:"deletedUrls,omitempty"`
+	DeletedFolders              map[string]time.Time `json:"deletedFolders,omitempty"`
 	ClipboardInbox              []ClipboardEntry     `json:"clipboardInbox"`
 	LocalSnapshots              []LocalSnapshot      `json:"localSnapshots"`
 	SyncLogs                    []SyncLogEntry       `json:"syncLogs"`
 	LastSyncDate                *time.Time           `json:"lastSyncDate,omitempty"`
 	LastSyncSummary             string               `json:"lastSyncSummary"`
+	LastSyncedHash              string               `json:"lastSyncedHash,omitempty"`
 	Appearance                  string               `json:"appearance"` // system / light / dark
 	ClipboardMonitorEnabled     bool                 `json:"clipboardMonitorEnabled"`
 	IgnoreExistingClipboardURLs bool                 `json:"ignoreExistingClipboardURLs"`

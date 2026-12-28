@@ -50,21 +50,21 @@ func KeptTheme() *core.Theme {
 		"gv-inbox":       core.RGB(0x0e8f79),
 	}
 	dark := map[string]core.Color{
-		"gv-sidebar":     core.RGB(0x242427),
-		"gv-list":        core.RGB(0x1c1c1e),
-		"gv-canvas":      core.RGB(0x161618),
-		"gv-card":        core.RGB(0x212124),
-		"gv-panel":       core.RGB(0x1f1f22),
-		"gv-line":        core.RGBA(0xffffff, 0.085),
-		"gv-line-soft":   core.RGBA(0xffffff, 0.06),
+		"gv-sidebar":     core.RGB(0x1c1c1f),
+		"gv-list":        core.RGB(0x141417),
+		"gv-canvas":      core.RGB(0x0b0b0d),
+		"gv-card":        core.RGB(0x1c1c1f),
+		"gv-panel":       core.RGB(0x18181b),
+		"gv-line":        core.RGBA(0xffffff, 0.11),
+		"gv-line-soft":   core.RGBA(0xffffff, 0.08),
 		"gv-fg":          core.RGB(0xf2f2f4),
 		"gv-fg2":         core.RGB(0xa1a1a8),
 		"gv-fg3":         core.RGB(0x6f6f77),
-		"gv-sel":         core.RGBA(0xffffff, 0.09),
+		"gv-sel":         core.RGBA(0xffffff, 0.11),
 		"gv-accent":      accentDark,
-		"gv-accent-soft": core.RGBA(0x4c8dff, 0.17),
-		"gv-fill":        core.RGBA(0xffffff, 0.06),
-		"gv-fill-strong": core.RGBA(0xffffff, 0.10),
+		"gv-accent-soft": core.RGBA(0x4c8dff, 0.18),
+		"gv-fill":        core.RGBA(0xffffff, 0.09),
+		"gv-fill-strong": core.RGBA(0xffffff, 0.14),
 		"gv-star":        core.RGB(0xffc23d),
 		"gv-danger":      core.RGB(0xff6b5e),
 		"gv-success":     core.RGB(0x3ccf82),
@@ -240,16 +240,17 @@ func monogramBadge(letter, seed string, size core.Points, hidden bool) core.Node
 }
 
 func categoryBadge(glyph func() *core.SVG, tint uint32, size core.Points) core.Node {
+	iconSize := size * 0.58
 	return core.View{
 		Style: core.Style{
 			Width: core.Pt(size), Height: core.Pt(size),
-			CornerRadius: size * 0.27, BorderCurve: core.BorderCurveContinuous,
+			CornerRadius: size * 0.24, BorderCurve: core.BorderCurveContinuous,
 			FlexShrink: core.NoShrink,
 			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
 			Background: core.RGB(tint),
 		},
 		Children: []core.Node{
-			core.Icon{SVG: glyph(), Style: core.Style{Width: core.Pt(size * 0.56), Height: core.Pt(size * 0.56), Color: core.RGB(0xffffff)}},
+			core.Icon{SVG: glyph(), Style: core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize), Color: core.RGB(0xffffff)}},
 		},
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"time"
 )
 
 func EnsureNodeIDs(nodes []SyncNode) {
@@ -213,8 +214,46 @@ func rootDomain(host string) string {
 }
 
 // ComputeContentHash computes SHA-256 of JSON-serialized nodes, matching GistBookmarkSync's skip-upload check.
+// canonicalNodes builds a deterministic, ID-independent representation of the
+// bookmark tree so two devices holding the exact same folders/bookmarks always
+// hash identically regardless of local UUIDs, nil vs empty slices, or ordering.
+func canonicalizeNodes(nodes []SyncNode) []map[string]any {
+	out := make([]map[string]any, 0, len(nodes))
+	for _, n := range nodes {
+		if n.IsBookmark() {
+			out = append(out, map[string]any{
+				"k": "b",
+				"t": strings.TrimSpace(n.Title),
+				"u": strings.TrimSpace(n.URL),
+			})
+		} else if n.IsFolder() {
+			out = append(out, map[string]any{
+				"k": "f",
+				"t": strings.TrimSpace(n.Title),
+				"c": canonicalizeNodes(n.Children),
+			})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ki, _ := out[i]["k"].(string)
+		kj, _ := out[j]["k"].(string)
+		if ki != kj {
+			return ki < kj
+		}
+		ti, _ := out[i]["t"].(string)
+		tj, _ := out[j]["t"].(string)
+		if ti != tj {
+			return ti < tj
+		}
+		ui, _ := out[i]["u"].(string)
+		uj, _ := out[j]["u"].(string)
+		return ui < uj
+	})
+	return out
+}
+
 func ComputeContentHash(nodes []SyncNode) (string, error) {
-	b, err := json.Marshal(nodes)
+	b, err := json.Marshal(canonicalizeNodes(nodes))
 	if err != nil {
 		return "", err
 	}
@@ -364,6 +403,39 @@ func MoveBookmark(nodes *[]SyncNode, id, toFolderPath string) bool {
 func RemoveBookmark(nodes *[]SyncNode, id string) bool {
 	_, ok := removeNodeByID(nodes, id)
 	return ok
+}
+
+// FilterTombstones removes any bookmark or folder marked deleted in local tombstones
+// so pull-before-push merging never resurrects a deleted item.
+func FilterTombstones(nodes []SyncNode, delURLs, delFolders map[string]time.Time) []SyncNode {
+	if len(delURLs) == 0 && len(delFolders) == 0 {
+		return nodes
+	}
+	return filterTombstonesRec(nodes, "", delURLs, delFolders)
+}
+
+func filterTombstonesRec(nodes []SyncNode, prefix string, delURLs, delFolders map[string]time.Time) []SyncNode {
+	out := make([]SyncNode, 0, len(nodes))
+	for _, n := range nodes {
+		if n.IsBookmark() {
+			if _, dead := delURLs[CanonicalURLKey(n.URL)]; dead {
+				continue
+			}
+			out = append(out, n)
+			continue
+		}
+		fullPath := strings.TrimSpace(n.Title)
+		if prefix != "" {
+			fullPath = prefix + " / " + fullPath
+		}
+		if _, dead := delFolders[fullPath]; dead {
+			continue
+		}
+		cp := n
+		cp.Children = filterTombstonesRec(n.Children, fullPath, delURLs, delFolders)
+		out = append(out, cp)
+	}
+	return out
 }
 
 func EnsureFolder(nodes *[]SyncNode, path string) {

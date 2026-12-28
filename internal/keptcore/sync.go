@@ -3,7 +3,9 @@ package keptcore
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,16 @@ import (
 	"strings"
 	"time"
 )
+
+var errWebDAVPrecondition = errors.New("WebDAV precondition failed (412)")
+
+func randomHex4() string {
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%04x", time.Now().UnixNano()&0xffff)
+	}
+	return hex.EncodeToString(b[:])
+}
 
 const (
 	WebDAVBookmarksPath     = "gist-bookmark-sync/bookmarks.json"
@@ -147,36 +159,42 @@ func (c *WebDAVClient) EnsureDirectories(ctx context.Context, cfg SyncConfig, fi
 }
 
 func (c *WebDAVClient) PullBookmarks(ctx context.Context, cfg SyncConfig, path string) (BookmarkPayload, error) {
+	payload, _, err := c.pullBookmarksWithETag(ctx, cfg, path)
+	return payload, err
+}
+
+func (c *WebDAVClient) pullBookmarksWithETag(ctx context.Context, cfg SyncConfig, path string) (BookmarkPayload, string, error) {
 	if path == "" {
 		path = WebDAVBookmarksPath
 	}
 	target, err := c.buildURL(cfg, path)
 	if err != nil {
-		return BookmarkPayload{}, err
+		return BookmarkPayload{}, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return BookmarkPayload{}, err
+		return BookmarkPayload{}, "", err
 	}
 	applyBasicAuth(req, cfg)
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return BookmarkPayload{}, fmt.Errorf("拉取 WebDAV 失败：%w", err)
+		return BookmarkPayload{}, "", fmt.Errorf("拉取 WebDAV 失败：%w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if err := mapWebDAVStatus(resp.StatusCode, "拉取 WebDAV 书签"); err != nil {
-		return BookmarkPayload{}, err
+		return BookmarkPayload{}, "", err
 	}
+	etag := strings.TrimSpace(resp.Header.Get("ETag"))
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return BookmarkPayload{}, err
+		return BookmarkPayload{}, "", err
 	}
 	var payload BookmarkPayload
 	if err := DecompressBytes(data, &payload); err != nil {
-		return BookmarkPayload{}, err
+		return BookmarkPayload{}, "", err
 	}
 	EnsureNodeIDs(payload.Bookmarks)
-	return payload, nil
+	return payload, etag, nil
 }
 
 type PushResult struct {
@@ -193,11 +211,13 @@ func (c *WebDAVClient) PushBookmarks(ctx context.Context, cfg SyncConfig, nodes 
 	if err != nil {
 		return PushResult{}, err
 	}
+	var ifMatch string
 	if !force {
-		if remote, err := c.PullBookmarks(ctx, cfg, WebDAVBookmarksPath); err == nil {
+		if remote, etag, err := c.pullBookmarksWithETag(ctx, cfg, WebDAVBookmarksPath); err == nil {
 			if remoteHash, err := ComputeContentHash(remote.Bookmarks); err == nil && remoteHash == localHash {
 				return PushResult{Skipped: true, Count: CountBookmarks(nodes)}, nil
 			}
+			ifMatch = etag
 		}
 	}
 
@@ -209,8 +229,19 @@ func (c *WebDAVClient) PushBookmarks(ctx context.Context, cfg SyncConfig, nodes 
 	if err != nil {
 		return PushResult{}, err
 	}
-	if err := c.putRaw(ctx, cfg, target, []byte(compressed)); err != nil {
-		return PushResult{}, err
+	if err := c.putRaw(ctx, cfg, target, []byte(compressed), ifMatch, ""); err != nil {
+		if errors.Is(err, errWebDAVPrecondition) && !force {
+			// Remote changed between GET and PUT: re-check once and write against the latest ETag.
+			if remote, etag, pullErr := c.pullBookmarksWithETag(ctx, cfg, WebDAVBookmarksPath); pullErr == nil {
+				if remoteHash, hErr := ComputeContentHash(remote.Bookmarks); hErr == nil && remoteHash == localHash {
+					return PushResult{Skipped: true, Count: CountBookmarks(nodes)}, nil
+				}
+				err = c.putRaw(ctx, cfg, target, []byte(compressed), etag, "")
+			}
+		}
+		if err != nil {
+			return PushResult{}, err
+		}
 	}
 
 	count := CountBookmarks(nodes)
@@ -222,76 +253,122 @@ func (c *WebDAVClient) PushBookmarks(ctx context.Context, cfg SyncConfig, nodes 
 }
 
 func (c *WebDAVClient) ListVersions(ctx context.Context, cfg SyncConfig) ([]WebDavVersionEntry, error) {
+	entries, _, err := c.listVersionsWithETag(ctx, cfg)
+	return entries, err
+}
+
+func (c *WebDAVClient) listVersionsWithETag(ctx context.Context, cfg SyncConfig) ([]WebDavVersionEntry, string, error) {
 	target, err := c.buildURL(cfg, WebDAVVersionsIndexPath)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	applyBasicAuth(req, cfg)
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("读取版本索引失败：%w", err)
+		return nil, "", fmt.Errorf("读取版本索引失败：%w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == 404 {
-		return []WebDavVersionEntry{}, nil
+		return []WebDavVersionEntry{}, "", nil
 	}
 	if err := mapWebDAVStatus(resp.StatusCode, "读取版本索引"); err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	etag := strings.TrimSpace(resp.Header.Get("ETag"))
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var entries []WebDavVersionEntry
 	if err := DecompressBytes(data, &entries); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].ParsedTime().After(entries[j].ParsedTime())
 	})
-	return entries, nil
+	return entries, etag, nil
 }
 
 func (c *WebDAVClient) DeleteVersion(ctx context.Context, cfg SyncConfig, fileName string) error {
-	target, err := c.buildURL(cfg, WebDAVVersionFilePath(fileName))
-	if err != nil {
-		return err
+	_, err := c.DeleteVersions(ctx, cfg, []string{fileName})
+	return err
+}
+
+func (c *WebDAVClient) DeleteVersions(ctx context.Context, cfg SyncConfig, fileNames []string) (int, error) {
+	if len(fileNames) == 0 {
+		return 0, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
-	if err != nil {
-		return err
+	removed := make(map[string]bool, len(fileNames))
+	var firstErr error
+	for _, fileName := range fileNames {
+		if fileName == "" || removed[fileName] {
+			continue
+		}
+		target, err := c.buildURL(cfg, WebDAVVersionFilePath(fileName))
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		applyBasicAuth(req, cfg)
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		code := resp.StatusCode
+		_ = resp.Body.Close()
+		if code != 404 {
+			if err := mapWebDAVStatus(code, "删除版本文件"); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+		}
+		removed[fileName] = true
 	}
-	applyBasicAuth(req, cfg)
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return err
-	}
-	code := resp.StatusCode
-	_ = resp.Body.Close()
-	if code != 404 {
-		if err := mapWebDAVStatus(code, "删除版本文件"); err != nil {
-			return err
+	if len(removed) > 0 {
+		for attempt := 0; attempt < 3; attempt++ {
+			entries, etag, err := c.listVersionsWithETag(ctx, cfg)
+			if err != nil {
+				return len(removed), err
+			}
+			filtered := make([]WebDavVersionEntry, 0, len(entries))
+			for _, e := range entries {
+				if !removed[e.File] {
+					filtered = append(filtered, e)
+				}
+			}
+			err = c.saveVersionsIndex(ctx, cfg, filtered, etag, "")
+			if errors.Is(err, errWebDAVPrecondition) && attempt < 2 {
+				continue
+			}
+			if err != nil {
+				return len(removed), err
+			}
+			break
 		}
 	}
-	entries, err := c.ListVersions(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	filtered := make([]WebDavVersionEntry, 0, len(entries))
-	for _, e := range entries {
-		if e.File != fileName {
-			filtered = append(filtered, e)
-		}
-	}
-	return c.saveVersionsIndex(ctx, cfg, filtered)
+	return len(removed), firstErr
 }
 
 func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, content string, count int) (WebDavVersionEntry, error) {
-	entries, err := c.ListVersions(ctx, cfg)
+	entries, etag, err := c.listVersionsWithETag(ctx, cfg)
 	if err != nil {
 		return WebDavVersionEntry{}, err
 	}
@@ -302,7 +379,8 @@ func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, 
 		}
 	}
 	nextSeq := maxSeq + 1
-	fileName := fmt.Sprintf("bookmark-%d.json", nextSeq)
+	// Immutable unique filename prevents concurrent clients from overwriting each other's snapshot.
+	fileName := fmt.Sprintf("bookmark-%d-%s.json", nextSeq, randomHex4())
 	path := WebDAVVersionFilePath(fileName)
 	if err := c.EnsureDirectories(ctx, cfg, path); err != nil {
 		return WebDavVersionEntry{}, err
@@ -311,7 +389,7 @@ func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, 
 	if err != nil {
 		return WebDavVersionEntry{}, err
 	}
-	if err := c.putRaw(ctx, cfg, target, []byte(strings.TrimSpace(content)+"\n")); err != nil {
+	if err := c.putRaw(ctx, cfg, target, []byte(strings.TrimSpace(content)+"\n"), "", ""); err != nil {
 		return WebDavVersionEntry{}, err
 	}
 	entry := WebDavVersionEntry{
@@ -320,17 +398,40 @@ func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, 
 		Count:     count,
 		Seq:       nextSeq,
 	}
-	next := append([]WebDavVersionEntry{entry}, entries...)
-	if len(next) > 50 {
-		next = next[:50]
-	}
-	if err := c.saveVersionsIndex(ctx, cfg, next); err != nil {
-		return WebDavVersionEntry{}, err
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			entries, etag, err = c.listVersionsWithETag(ctx, cfg)
+			if err != nil {
+				return WebDavVersionEntry{}, err
+			}
+		}
+		dedup := make([]WebDavVersionEntry, 0, len(entries)+1)
+		dedup = append(dedup, entry)
+		for _, e := range entries {
+			if e.File != entry.File {
+				dedup = append(dedup, e)
+			}
+		}
+		if len(dedup) > 50 {
+			dedup = dedup[:50]
+		}
+		ifNoneMatch := ""
+		if etag == "" {
+			ifNoneMatch = "*"
+		}
+		err = c.saveVersionsIndex(ctx, cfg, dedup, etag, ifNoneMatch)
+		if errors.Is(err, errWebDAVPrecondition) && attempt < 4 {
+			continue
+		}
+		if err != nil {
+			return WebDavVersionEntry{}, err
+		}
+		return entry, nil
 	}
 	return entry, nil
 }
 
-func (c *WebDAVClient) saveVersionsIndex(ctx context.Context, cfg SyncConfig, entries []WebDavVersionEntry) error {
+func (c *WebDAVClient) saveVersionsIndex(ctx context.Context, cfg SyncConfig, entries []WebDavVersionEntry, ifMatch, ifNoneMatch string) error {
 	if err := c.EnsureDirectories(ctx, cfg, WebDAVVersionsIndexPath); err != nil {
 		return err
 	}
@@ -342,21 +443,30 @@ func (c *WebDAVClient) saveVersionsIndex(ctx context.Context, cfg SyncConfig, en
 	if err != nil {
 		return err
 	}
-	return c.putRaw(ctx, cfg, target, append(data, '\n'))
+	return c.putRaw(ctx, cfg, target, append(data, '\n'), ifMatch, ifNoneMatch)
 }
 
-func (c *WebDAVClient) putRaw(ctx context.Context, cfg SyncConfig, target string, body []byte) error {
+func (c *WebDAVClient) putRaw(ctx context.Context, cfg SyncConfig, target string, body []byte, ifMatch, ifNoneMatch string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
+	}
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
 	applyBasicAuth(req, cfg)
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return fmt.Errorf("WebDAV 写入失败：%w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusPreconditionFailed {
+		return errWebDAVPrecondition
+	}
 	return mapWebDAVStatus(resp.StatusCode, "WebDAV 写入")
 }
 

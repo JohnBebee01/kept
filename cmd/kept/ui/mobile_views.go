@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -17,6 +16,59 @@ import (
 )
 
 // ── iOS Inset-Grouped Design Primitives ──────────────────────────────────────
+
+type iosSwipeAction struct {
+	Name    string
+	Icon    func() *core.SVG
+	Color   uint32
+	Danger  bool
+	OnPress func()
+}
+
+// iosSwipeRow renders compact trailing swipe buttons with guaranteed pure white 21pt icons
+// (ui.SwipeActions uses core.ColorBackground which turns dark in dark mode).
+func iosSwipeRow(cx *core.Scope, group *base.SwipeActionsGroup, fullSwipe bool, actions []iosSwipeAction, child core.Node) core.Node {
+	trailing := make([]base.SwipeAction, len(actions))
+	for i, a := range actions {
+		role := base.SwipeActionDefault
+		if a.Danger {
+			role = base.SwipeActionDestructive
+		}
+		var svg *core.SVG
+		if a.Icon != nil {
+			svg = a.Icon()
+		}
+		bg := core.RGB(a.Color)
+		trailing[i] = base.SwipeAction{
+			Name:    a.Name,
+			Icon:    svg,
+			Role:    role,
+			OnPress: a.OnPress,
+			Style: core.Style{
+				Background: bg,
+			},
+			Content: core.View{
+				Style: core.Style{
+					Width:          core.Pt(50),
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyCenter,
+				},
+				Children: []core.Node{
+					iconColor(svg, 21, core.RGB(0xffffff)),
+				},
+			},
+		}
+	}
+	return base.SwipeActions{
+		Group:             group,
+		ActionWidth:       50,
+		FullSwipeTrailing: fullSwipe,
+		NoContextMenu:     true,
+		Trailing:          trailing,
+		ContentStyle:      core.Style{Background: themeColor(cx, "gv-card")},
+		Child:             child,
+	}
+}
 
 func appVersionLabel() string {
 	if v := strings.TrimSpace(core.App().Version); v != "" {
@@ -329,6 +381,70 @@ func iosSelectRow[T comparable](cx *core.Scope, title string, options []ui.Optio
 	}
 }
 
+func iosSyncStatusBadge(cx *core.Scope, status string) core.Node {
+	switch status {
+	case "busy":
+		return ui.Spinner{Size: 15}
+	case "ok":
+		return core.View{
+			Class:    "w-[20px] h-[20px] rounded-full items-center justify-center",
+			Style:    core.Style{Background: themeColor(cx, "gv-success")},
+			Children: []core.Node{iconColor(lucide.Check(), 12, core.RGB(0xffffff))},
+		}
+	case "error":
+		return core.View{
+			Class:    "w-[20px] h-[20px] rounded-full items-center justify-center",
+			Style:    core.Style{Background: themeColor(cx, "gv-danger")},
+			Children: []core.Node{iconColor(lucide.X(), 12, core.RGB(0xffffff))},
+		}
+	default:
+		return nil
+	}
+}
+
+func iosSyncActionRow(cx *core.Scope, title, okText string, status func() string, onPress func()) core.Node {
+	return core.View{
+		Role:    core.RoleButton,
+		Class:   "flex-row items-center justify-between gap-3 px-4 min-h-[48px] py-2.5 active:bg-gv-fill",
+		OnPress: func(core.PressEvent) { onPress() },
+		Children: []core.Node{
+			core.Text{Class: "text-[16px] font-normal text-gv-accent", Content: title},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				switch status() {
+				case "busy":
+					return core.View{
+						Class: "flex-row items-center gap-1.5 h-[24px] px-2.5 rounded-full bg-gv-fill",
+						Children: []core.Node{
+							ui.Spinner{Size: 12},
+							core.Text{Class: "text-[12px] font-medium text-gv-fg2", Content: "处理中"},
+						},
+					}
+				case "ok":
+					return core.View{
+						Class: "flex-row items-center gap-1 h-[24px] px-2.5 rounded-full",
+						Style: core.Style{Background: core.RGBA(0x1e9e5a, 0.13)},
+						Children: []core.Node{
+							iconColor(lucide.Check(), 12, themeColor(cx, "gv-success")),
+							core.Text{Style: core.Style{FontSize: 12, FontWeight: 500, Color: themeColor(cx, "gv-success")}, Content: okText},
+						},
+					}
+				case "error":
+					return core.View{
+						Class: "flex-row items-center gap-1 h-[24px] px-2.5 rounded-full",
+						Style: core.Style{Background: core.RGBA(0xd93025, 0.13)},
+						Children: []core.Node{
+							iconColor(lucide.CircleX(), 12, themeColor(cx, "gv-danger")),
+							core.Text{Style: core.Style{FontSize: 12, FontWeight: 500, Color: themeColor(cx, "gv-danger")}, Content: "失败"},
+						},
+					}
+				default:
+					return nil
+				}
+			}),
+		},
+	}
+}
+
 func iosActionRow(title string, colorClass string, onPress func()) core.Node {
 	return core.View{
 		Role:    core.RoleButton,
@@ -557,25 +673,6 @@ func mobileBookmarkEditorOverlay(cx *core.Scope, m *AppModel) core.Node {
 				}
 				m.SaveDraft()
 			}
-			fetchTitle := func() {
-				u, ok := keptcore.NormalizeHTTPURL(m.QuickURL.Get())
-				if !ok {
-					m.ToastError("链接无效", "请先输入有效的 http:// 或 https:// 地址")
-					return
-				}
-				m.QuickBusy.Set(true)
-				go func() {
-					t := keptcore.FetchTitle(context.Background(), u)
-					m.Scope.Post(func() {
-						m.QuickBusy.Set(false)
-						if t != "" {
-							m.QuickTitle.Set(t)
-						} else {
-							m.ToastInfo("未获取到标题", "可手动输入")
-						}
-					})
-				}()
-			}
 			titleFunc := func() string {
 				if m.EditingID.Get() != "" {
 					return "编辑书签"
@@ -618,29 +715,6 @@ func mobileBookmarkEditorOverlay(cx *core.Scope, m *AppModel) core.Node {
 										iosFieldRow(cx, "标题", "留空自动使用域名", false, core.KeyboardDefault, m.QuickTitle.Get, m.QuickTitle.Set),
 										iosFieldRow(cx, "备注", "仅本地，可选", false, core.KeyboardDefault, m.QuickNote.Get, m.QuickNote.Set),
 									),
-									iosSection("快捷操作", "",
-										iosActionRow("读取剪贴板链接", "text-gv-accent", func() {
-											m.Scope.ReadClipboard(func(text string) {
-												u, ok := keptcore.ExtractURL(text)
-												if !ok {
-													m.ToastInfo("未检测到链接", "剪贴板中没有有效的 http/https 链接")
-													return
-												}
-												m.QuickURL.Set(u)
-												m.QuickFolder.Set(keptcore.SuggestFolder(u, m.Nodes.Get()))
-												fetchTitle()
-											})
-										}),
-										iosActionRow("自动抓取网页标题", "text-gv-fg", fetchTitle),
-										iosActionRow("预览当前网页", "text-gv-fg", func() {
-											if norm, ok := keptcore.NormalizeHTTPURL(m.QuickURL.Get()); ok {
-												m.QuickOpen.Set(false)
-												m.OpenQuickPreview(norm, m.QuickTitle.Get())
-											} else {
-												m.ToastInfo("请先输入有效链接", "")
-											}
-										}),
-									),
 									iosFolderTreeSection(cx, m, m.QuickFolder),
 								},
 							},
@@ -653,22 +727,95 @@ func mobileBookmarkEditorOverlay(cx *core.Scope, m *AppModel) core.Node {
 }
 
 func iosSheetHeaderCompact(cx *core.Scope, leftLabel string, onLeft func(), titleFunc func() string, rightLabel string, onRight func()) core.Node {
+	var leftBtn core.Node = core.View{Style: core.Style{Width: core.Pt(38), Height: core.Pt(38)}}
+	if leftLabel != "" {
+		leftBtn = core.View{
+			Role:     core.RoleButton,
+			Class:    "w-[38px] h-[38px] rounded-full bg-gv-fill items-center justify-center active:opacity-70",
+			OnPress:  func(core.PressEvent) { onLeft() },
+			Children: []core.Node{icon(lucide.X(), 18, "text-gv-fg")},
+		}
+	}
+	var rightBtn core.Node = core.View{Style: core.Style{Width: core.Pt(38), Height: core.Pt(38)}}
+	if rightLabel != "" {
+		rightBtn = core.View{
+			Role:     core.RoleButton,
+			Class:    "w-[38px] h-[38px] rounded-full bg-gv-accent items-center justify-center active:opacity-80",
+			OnPress:  func(core.PressEvent) { onRight() },
+			Children: []core.Node{iconColor(lucide.Check(), 18, core.RGB(0xffffff))},
+		}
+	}
 	return core.View{
-		Class: "flex-row items-center justify-between px-4 pt-1 pb-3 bg-gv-canvas",
-		Children: []core.Node{
-			core.View{
-				Role:     core.RoleButton,
-				Class:    "min-w-[52px] py-1.5 items-start justify-center active:opacity-60",
-				OnPress:  func(core.PressEvent) { onLeft() },
-				Children: []core.Node{core.Text{Class: "text-[16px] text-gv-fg", Content: leftLabel}},
-			},
-			core.Text{Class: "text-[17px] font-semibold text-gv-fg", ContentFunc: titleFunc},
-			core.View{
-				Role:     core.RoleButton,
-				Class:    "min-w-[52px] py-1.5 items-end justify-center active:opacity-60",
-				OnPress:  func(core.PressEvent) { onRight() },
-				Children: []core.Node{core.Text{Class: "text-[16px] font-semibold text-gv-accent", Content: rightLabel}},
-			},
+		Class:    "flex-row items-center justify-between px-4 pt-1 pb-3 bg-gv-canvas",
+		Children: []core.Node{leftBtn, core.Text{Class: "text-[17px] font-semibold text-gv-fg", ContentFunc: titleFunc}, rightBtn},
+	}
+}
+
+func mobileFolderOverlay(cx *core.Scope, m *AppModel) core.Node {
+	return core.Show{
+		When: func() bool { return m.FolderModal.Get().Open },
+		Then: func(cx *core.Scope) core.Node {
+			titleFunc := func() string {
+				st := m.FolderModal.Get()
+				if st.RenamePath != "" {
+					return "重命名文件夹"
+				}
+				if st.ParentPath != "" {
+					return "新建子文件夹"
+				}
+				return "新建文件夹"
+			}
+			footer := ""
+			if p := m.FolderModal.Get().ParentPath; p != "" {
+				footer = "将在「" + p + "」下创建子文件夹。"
+			}
+			return iosAnimatedSheet(cx, "mobile-folder-overlay", core.View{
+				Class: "flex-1",
+				Children: []core.Node{
+					core.View{
+						Class:    "pt-2 pb-1 items-center",
+						Children: []core.Node{core.View{Class: "w-[36px] h-[5px] rounded-full bg-gv-line-strong"}},
+					},
+					iosSheetHeaderCompact(cx,
+						"取消", func() { m.FolderModal.Set(FolderModalState{}) },
+						titleFunc,
+						"确定", m.SubmitFolderModal,
+					),
+					core.View{
+						Class: "flex-1 bg-gv-canvas px-4 pt-3",
+						Children: []core.Node{
+							iosSection("文件夹名称", footer,
+								core.View{
+									Class: "px-4 min-h-[48px] justify-center",
+									Children: []core.Node{
+										base.Input{
+											Placeholder:    "输入文件夹名称",
+											AutoFocus:      true,
+											SubmitBehavior: core.SubmitBehaviorSubmit,
+											Value:          func() string { return m.FolderModal.Get().Draft },
+											OnChange: func(v string) {
+												st := m.FolderModal.Get()
+												st.Draft = v
+												m.FolderModal.Set(st)
+											},
+											OnSubmit: func(string) { m.SubmitFolderModal() },
+											Style: core.Style{
+												Height:           core.Pt(38),
+												FontSize:         16,
+												Color:            themeColor(cx, "gv-fg"),
+												PlaceholderColor: themeColor(cx, "gv-fg3"),
+												CaretColor:       themeColor(cx, "gv-accent"),
+												Background:       core.RGBA(0, 0),
+												BorderWidth:      0,
+											},
+										},
+									},
+								},
+							),
+						},
+					},
+				},
+			})
 		},
 	}
 }
@@ -738,28 +885,80 @@ func mobilePreviewOverlay(cx *core.Scope, m *AppModel) core.Node {
 				}
 				return u
 			}
-			isSaved := func() bool {
+			findExisting := func() *keptcore.BookmarkItem {
 				norm, ok := keptcore.NormalizeHTTPURL(activeURL())
 				if !ok {
-					return false
+					return nil
 				}
-				return keptcore.ExistingURLKeys(m.Nodes.Get())[keptcore.CanonicalURLKey(norm)]
+				key := keptcore.CanonicalURLKey(norm)
+				for _, b := range m.AllBookmarks.Get() {
+					if keptcore.CanonicalURLKey(b.URL) == key {
+						cp := b
+						return &cp
+					}
+				}
+				return nil
 			}
-			saveBookmark := func() {
-				u := activeURL()
-				if _, ok := keptcore.NormalizeHTTPURL(u); !ok {
-					m.ToastError("链接无效", "当前页面不是有效的 http:// 或 https:// 地址")
-					return
-				}
-				title := m.QuickTitle.Get()
-				if strings.TrimSpace(title) == "" {
-					title = m.ModalTitle.Get()
-				}
-				m.AddBookmark(title, u, m.QuickFolder.Get(), "")
-				m.ToastSuccess("已收藏", title)
+			isSaved := func() bool {
+				return findExisting() != nil
 			}
 
 			offset := core.NewAnimatedValue(cx, 720)
+			barOffset := core.NewAnimatedValue(cx, 0)
+			barHidden := false
+			setBarHidden := func(hide bool) {
+				if barHidden == hide {
+					return
+				}
+				barHidden = hide
+				to := 0.0
+				if hide {
+					to = 110.0
+				}
+				cx.StartAnimation(core.Spring(barOffset, to, core.SpringConfig{Stiffness: 340, Damping: 32, Mass: 1}), nil)
+			}
+			const scrollWatcherJS = `(() => {
+  if (window.__keptScrollHooked) return;
+  window.__keptScrollHooked = true;
+  let lastTouchY = null;
+  let lastScrollY = 0;
+  let lastSent = 'show';
+  const post = (s) => {
+    if (lastSent !== s && window.nsgo && window.nsgo.postMessage) {
+      lastSent = s;
+      window.nsgo.postMessage('kept-bar:' + s);
+    }
+  };
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches && e.touches.length === 1) {
+      lastTouchY = e.touches[0].clientY;
+    }
+  }, { capture: true, passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!e.touches || e.touches.length !== 1 || lastTouchY === null) return;
+    const cy = e.touches[0].clientY;
+    const dy = lastTouchY - cy;
+    if (dy > 6) {
+      post('hide');
+      lastTouchY = cy;
+    } else if (dy < -8) {
+      post('show');
+      lastTouchY = cy;
+    }
+  }, { capture: true, passive: true });
+  document.addEventListener('touchend', () => { lastTouchY = null; }, { capture: true, passive: true });
+  document.addEventListener('scroll', (e) => {
+    const el = e.target === document ? (document.scrollingElement || document.documentElement) : e.target;
+    if (!el || typeof el.scrollTop !== 'number') return;
+    const maxY = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || window.innerHeight));
+    const y = Math.min(maxY, Math.max(0, el.scrollTop));
+    if (y <= 16) { post('show'); lastScrollY = y; return; }
+    if (maxY > 0 && y >= maxY - 24) { post('hide'); lastScrollY = y; return; }
+    const dy = y - lastScrollY;
+    if (dy > 6) { post('hide'); lastScrollY = y; }
+    else if (dy < -10) { post('show'); lastScrollY = y; }
+  }, { capture: true, passive: true });
+})();`
 			cx.StartAnimation(core.Spring(offset, 0, core.SpringConfig{Stiffness: 320, Damping: 30, Mass: 1}), nil)
 
 			return core.View{
@@ -838,12 +1037,23 @@ func mobilePreviewOverlay(cx *core.Scope, m *AppModel) core.Node {
 					core.View{Class: "h-px bg-gv-line-soft"},
 					// Full-bleed WebKit surface
 					core.WebView{
-						Ref:                 &m.ModalWebRef,
-						Source:              core.WebSrc(target.URL),
-						BackForwardGestures: true,
-						Style:               core.Style{FlexGrow: 1, Width: core.Pct(100)},
+						Ref:                             &m.ModalWebRef,
+						Source:                          core.WebSrc(target.URL),
+						InjectedJavaScriptBeforeContent: scrollWatcherJS,
+						BackForwardGestures:             true,
+						MessageOrigins:                  []string{"*"},
+						OnMessage: func(data string) {
+							switch data {
+							case "kept-bar:hide":
+								setBarHidden(true)
+							case "kept-bar:show":
+								setBarHidden(false)
+							}
+						},
+						Style: core.Style{FlexGrow: 1, Width: core.Pct(100)},
 						OnLoadStart: func(nav core.WebNavigation) {
 							m.ModalLoad.Set(true)
+							setBarHidden(false)
 							if nav.URL != "" {
 								m.ModalNavURL.Set(nav.URL)
 								m.QuickURL.Set(nav.URL)
@@ -884,32 +1094,31 @@ func mobilePreviewOverlay(cx *core.Scope, m *AppModel) core.Node {
 						StyleFunc: func() core.Style {
 							return core.Style{
 								Position:   core.Absolute,
-								Left:       core.Pt(24),
-								Right:      core.Pt(24),
+								Left:       core.Pt(20),
+								Right:      core.Pt(20),
 								Bottom:     core.Pt(core.Insets(cx).Bottom + 10),
 								AlignItems: core.AlignCenter,
+								Animated:   &core.AnimatedStyle{TranslateY: barOffset},
 							}
 						},
 						Children: []core.Node{
 							core.View{
-								Class: "w-full h-[54px] rounded-full bg-gv-card border border-gv-line flex-row items-center justify-around px-2",
+								Class: "w-full h-[58px] rounded-full bg-gv-card border border-gv-line flex-row items-center justify-around px-2",
 								Children: []core.Node{
-									ui.Button{Icon: lucide.ChevronLeft, Label: "后退", Variant: ui.ButtonGhost, Side: 42, IconSize: 20,
+									ui.Button{Icon: lucide.ChevronLeft, Label: "后退", Variant: ui.ButtonGhost, Side: 46, IconSize: 26,
 										Disabled: func() bool { return !m.ModalBack.Get() },
 										Tint:     func() core.Color { return themeColor(cx, "gv-fg") },
 										OnPress:  m.ModalWebRef.GoBack},
-									ui.Button{Icon: lucide.ChevronRight, Label: "前进", Variant: ui.ButtonGhost, Side: 42, IconSize: 20,
+									ui.Button{Icon: lucide.ChevronRight, Label: "前进", Variant: ui.ButtonGhost, Side: 46, IconSize: 26,
 										Disabled: func() bool { return !m.ModalFwd.Get() },
 										Tint:     func() core.Color { return themeColor(cx, "gv-fg") },
 										OnPress:  m.ModalWebRef.GoForward},
-									ui.Button{Icon: lucide.Share, Label: "复制链接", Variant: ui.ButtonGhost, Side: 42, IconSize: 19,
+									ui.Button{Icon: lucide.Share, Label: "分享", Variant: ui.ButtonGhost, Side: 46, IconSize: 24,
 										Tint: func() core.Color { return themeColor(cx, "gv-fg") },
 										OnPress: func() {
-											u := activeURL()
-											cx.SetClipboard(u)
-											m.ToastInfo("已复制链接", u)
+											cx.Share(core.ShareOptions{Text: activeURL()}, nil)
 										}},
-									ui.Button{Icon: lucide.Bookmark, Label: "收藏", Variant: ui.ButtonGhost, Side: 42, IconSize: 19,
+									ui.Button{Icon: lucide.Bookmark, Label: "收藏", Variant: ui.ButtonGhost, Side: 46, IconSize: 24,
 										Tint: func() core.Color {
 											if isSaved() {
 												return themeColor(cx, "gv-accent")
@@ -917,13 +1126,25 @@ func mobilePreviewOverlay(cx *core.Scope, m *AppModel) core.Node {
 											return themeColor(cx, "gv-fg")
 										},
 										OnPress: func() {
-											if isSaved() {
-												m.ToastInfo("已在书签库中", activeURL())
-											} else {
-												saveBookmark()
+											if existing := findExisting(); existing != nil {
+												m.PreviewModal.Set(nil)
+												m.StartEdit(*existing)
+												return
 											}
+											u := activeURL()
+											title := m.QuickTitle.Get()
+											if strings.TrimSpace(title) == "" {
+												title = m.ModalTitle.Get()
+											}
+											m.EditingID.Set("")
+											m.QuickURL.Set(u)
+											m.QuickTitle.Set(title)
+											m.QuickFolder.Set(keptcore.SuggestFolder(u, m.Nodes.Get()))
+											m.QuickNote.Set("")
+											m.PreviewModal.Set(nil)
+											m.QuickOpen.Set(true)
 										}},
-									ui.Button{Icon: lucide.Compass, Label: "Safari 打开", Variant: ui.ButtonGhost, Side: 42, IconSize: 20,
+									ui.Button{Icon: lucide.Compass, Label: "Safari 打开", Variant: ui.ButtonGhost, Side: 46, IconSize: 25,
 										Tint:    func() core.Color { return themeColor(cx, "gv-fg") },
 										OnPress: func() { cx.OpenURL(activeURL(), nil) }},
 								},
@@ -1063,20 +1284,30 @@ func mobileSettingsSyncPage(cx *core.Scope, m *AppModel) base.NavPage {
 						cfg := m.Config.Get(); cfg.AdvancedConcurrentSync = on; m.Config.Set(cfg); m.PersistConfig()
 					}),
 				),
-				iosSection("同步操作", "",
-					iosActionRow("测试连接", "text-gv-accent", func() {
-						m.PersistConfig()
-						m.TestConnection()
-					}),
-					iosActionRow("从远端拉取", "text-gv-accent", func() {
-						m.PersistConfig()
-						m.PullRemote(false, false)
-					}),
-					iosActionRow("推送到远端", "text-gv-accent", func() {
-						m.PersistConfig()
-						m.PushRemote(false)
-					}),
-				),
+				core.Dynamic(func(*core.Scope) core.Node {
+					meta := m.Metadata.Get()
+					footer := "任意修改都会先拉取合并远端，再推送以防覆盖。"
+					if meta.LastSyncDate != nil {
+						footer = fmt.Sprintf("上次同步：%s", meta.LastSyncDate.Local().Format("15:04:05"))
+						if meta.LastSyncSummary != "" {
+							footer += " · " + meta.LastSyncSummary
+						}
+					}
+					return iosSection("同步操作", footer,
+						iosSyncActionRow(cx, "测试连接", "已连接", m.TestOpStatus.Get, func() {
+							m.PersistConfig()
+							m.TestConnection()
+						}),
+						iosSyncActionRow(cx, "从远端拉取", "已拉取", m.PullOpStatus.Get, func() {
+							m.PersistConfig()
+							m.PullRemote(false, false)
+						}),
+						iosSyncActionRow(cx, "推送到远端", "已推送", m.PushOpStatus.Get, func() {
+							m.PersistConfig()
+							m.PushRemote(false)
+						}),
+					)
+				}),
 			),
 		},
 	}, ui.NavHeader{
@@ -1169,36 +1400,52 @@ func mobileSettingsClipboardPage(cx *core.Scope, m *AppModel) base.NavPage {
 
 func mobileVersionsPage(cx *core.Scope, m *AppModel) base.NavPage {
 	var scrollRef core.Ref
-	var swipeGroup ui.SwipeActionsGroup
-	versionRow := func(title, sub string, onInspect, onRestore, onDelete func()) core.Node {
-		return ui.SwipeActions{
-			Group:             &swipeGroup,
-			ActionWidth:       56,
-			FullSwipeTrailing: false,
-			Trailing: []ui.SwipeAction{
-				{
-					Name:    "对比",
-					Icon:    lucide.GitCompareArrows,
-					OnPress: onInspect,
+	var swipeGroup base.SwipeActionsGroup
+	remoteEditing := core.NewSignal(cx, false)
+	remoteSelected := core.NewSignalFunc(cx, map[string]bool{}, neverEqual[map[string]bool])
+	snapEditing := core.NewSignal(cx, false)
+	snapSelected := core.NewSignalFunc(cx, map[string]bool{}, neverEqual[map[string]bool])
+
+	cloneMap := func(src map[string]bool) map[string]bool {
+		dst := make(map[string]bool, len(src))
+		for k, v := range src {
+			if v {
+				dst[k] = true
+			}
+		}
+		return dst
+	}
+	countMap := func(src map[string]bool) int {
+		n := 0
+		for _, v := range src {
+			if v {
+				n++
+			}
+		}
+		return n
+	}
+	selectCircle := func(selected bool) core.Node {
+		if selected {
+			return core.View{
+				Class: "w-[22px] h-[22px] rounded-full bg-gv-accent items-center justify-center shrink-0",
+				Children: []core.Node{
+					icon(lucide.Check(), 13, "text-white"),
 				},
-				{
-					Name:    "恢复",
-					Icon:    lucide.ArchiveRestore,
-					Variant: ui.SwipeActionAccent,
-					OnPress: onRestore,
-				},
-				{
-					Name:    "删除",
-					Icon:    lucide.Trash,
-					Variant: ui.SwipeActionDanger,
-					OnPress: onDelete,
-				},
-			},
-			Child: core.View{
+			}
+		}
+		return core.View{
+			Class: "w-[22px] h-[22px] rounded-full border-[1.5px] border-gv-line-strong shrink-0",
+		}
+	}
+
+	versionRow := func(title, sub string, editing, selected bool, onToggle, onInspect, onRestore, onDelete func()) core.Node {
+		if editing {
+			return core.View{
 				Role:    core.RoleButton,
 				Class:   "flex-row items-center gap-3 px-4 min-h-[60px] py-2.5 bg-gv-card active:bg-gv-fill",
-				OnPress: func(core.PressEvent) { onInspect() },
+				OnPress: func(core.PressEvent) { onToggle() },
 				Children: []core.Node{
+					selectCircle(selected),
 					core.View{
 						Class: "flex-1 gap-0.5 overflow-hidden",
 						Children: []core.Node{
@@ -1206,71 +1453,367 @@ func mobileVersionsPage(cx *core.Scope, m *AppModel) base.NavPage {
 							core.Text{MaxLines: 1, Class: "text-[13px] text-gv-fg2 tabular-nums", Content: sub},
 						},
 					},
-					icon(lucide.ChevronRight(), 15, "text-gv-fg3"),
 				},
+			}
+		}
+		return iosSwipeRow(cx, &swipeGroup, false, []iosSwipeAction{
+			{Name: "对比", Icon: lucide.GitCompareArrows, Color: 0x636366, OnPress: onInspect},
+			{Name: "恢复", Icon: lucide.ArchiveRestore, Color: 0x0a84ff, OnPress: onRestore},
+			{Name: "删除", Icon: lucide.Trash, Color: 0xff3b30, Danger: true, OnPress: onDelete},
+		}, core.View{
+			Role:    core.RoleButton,
+			Class:   "flex-row items-center gap-3 px-4 min-h-[60px] py-2.5 bg-gv-card active:bg-gv-fill",
+			OnPress: func(core.PressEvent) { onInspect() },
+			Children: []core.Node{
+				core.View{
+					Class: "flex-1 gap-0.5 overflow-hidden",
+					Children: []core.Node{
+						core.Text{MaxLines: 1, Class: "text-[16px] font-medium text-gv-fg", Content: title},
+						core.Text{MaxLines: 1, Class: "text-[13px] text-gv-fg2 tabular-nums", Content: sub},
+					},
+				},
+				icon(lucide.ChevronRight(), 15, "text-gv-fg3"),
 			},
+		})
+	}
+
+	sectionHeader := func(title string, count int, editing bool, selCount int, badge core.Node, onEnter, onSelectAll, onCancel func(), allSelected bool) core.Node {
+		if editing {
+			allLabel := "全选"
+			if allSelected {
+				allLabel = "取消全选"
+			}
+			return core.View{
+				Class: "flex-row items-center justify-between px-4 pb-0.5",
+				Children: []core.Node{
+					core.Text{Class: "text-[13px] font-medium text-gv-fg2 tabular-nums", Content: fmt.Sprintf("已选 %d / %d", selCount, count)},
+					core.View{
+						Class: "flex-row items-center gap-3",
+						Children: []core.Node{
+							core.View{
+								Role:    core.RoleButton,
+								OnPress: func(core.PressEvent) { onSelectAll() },
+								Class:   "active:opacity-50 py-0.5",
+								Children: []core.Node{
+									core.Text{Class: "text-[13px] font-medium text-gv-accent", Content: allLabel},
+								},
+							},
+							core.View{
+								Role:    core.RoleButton,
+								OnPress: func(core.PressEvent) { onCancel() },
+								Class:   "active:opacity-50 py-0.5",
+								Children: []core.Node{
+									core.Text{Class: "text-[13px] font-medium text-gv-fg2", Content: "取消"},
+								},
+							},
+						},
+					},
+				},
+			}
+		}
+		right := []core.Node{}
+		if badge != nil {
+			right = append(right, badge)
+		}
+		if count > 0 {
+			right = append(right, core.View{
+				Role:    core.RoleButton,
+				OnPress: func(core.PressEvent) { onEnter() },
+				Class:   "active:opacity-50 py-0.5 pl-1",
+				Children: []core.Node{
+					core.Text{Class: "text-[13px] font-medium text-gv-accent", Content: "选择"},
+				},
+			})
+		}
+		return core.View{
+			Class: "flex-row items-center justify-between px-4 pb-0.5",
+			Children: []core.Node{
+				core.Text{Class: "text-[13px] font-medium text-gv-fg2", Content: fmt.Sprintf("%s（%d）", title, count)},
+				core.View{Class: "flex-row items-center gap-2.5", Children: right},
+			},
+		}
+	}
+
+	sectionCard := func(rows []core.Node) core.Node {
+		var body []core.Node
+		first := true
+		for _, r := range rows {
+			if r == nil {
+				continue
+			}
+			if !first {
+				body = append(body, core.View{Class: "h-px ml-4 bg-gv-line-soft"})
+			}
+			body = append(body, r)
+			first = false
+		}
+		return core.View{
+			Class:    "bg-gv-card rounded-[16px] overflow-hidden",
+			Style:    core.Style{BorderCurve: core.BorderCurveContinuous},
+			Children: body,
 		}
 	}
 
 	return ui.NavPage(cx, base.NavPage{
 		Title: "版本历史",
 		Children: []core.Node{
-			iosScrollPage(cx, &scrollRef,
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					versions := m.RemoteVersions.Get()
-					var rows []core.Node
-					if m.Config.Get().SyncProvider != keptcore.ProviderWebDAV {
-						rows = append(rows, core.View{Class: "px-4 py-4", Children: []core.Node{
-							core.Text{Class: "text-[15px] text-gv-fg2", Content: "当前为 GitHub Gist 模式，远端版本历史仅在 WebDAV 模式下可用。"},
-						}})
-					} else if len(versions) == 0 {
-						rows = append(rows, core.View{Class: "px-4 py-4", Children: []core.Node{
-							core.Text{Class: "text-[15px] text-gv-fg2", Content: "暂无远端版本记录，推送一次后会自动创建版本快照。"},
-						}})
-					} else {
-						for _, v := range versions {
-							entry := v
-							ts := entry.Timestamp
-							if t := entry.ParsedTime(); !t.IsZero() {
-								ts = t.Local().Format("2006-01-02 15:04")
+			core.View{
+				Class: "flex-1 relative",
+				Children: []core.Node{
+					iosScrollPage(cx, &scrollRef,
+						core.Dynamic(func(cx *core.Scope) core.Node {
+							versions := m.RemoteVersions.Get()
+							editing := remoteEditing.Get()
+							selMap := remoteSelected.Get()
+							isWebDAV := m.Config.Get().SyncProvider == keptcore.ProviderWebDAV
+							selCount := 0
+							for _, v := range versions {
+								if selMap[v.File] {
+									selCount++
+								}
 							}
-							sub := ts
-							if entry.Count > 0 {
-								sub = fmt.Sprintf("%s · %d 条书签", ts, entry.Count)
+							allSelected := len(versions) > 0 && selCount == len(versions)
+
+							var rows []core.Node
+							if !isWebDAV {
+								rows = append(rows, core.View{Class: "px-4 py-4", Children: []core.Node{
+									core.Text{Class: "text-[15px] text-gv-fg2", Content: "当前为 GitHub Gist 模式，远端版本历史仅在 WebDAV 模式下可用。"},
+								}})
+							} else if len(versions) == 0 {
+								rows = append(rows, core.View{Class: "px-4 py-4", Children: []core.Node{
+									core.Text{Class: "text-[15px] text-gv-fg2", Content: "暂无远端版本记录，推送一次后会自动创建版本快照。"},
+								}})
+							} else {
+								for _, v := range versions {
+									entry := v
+									ts := entry.Timestamp
+									if t := entry.ParsedTime(); !t.IsZero() {
+										ts = t.Local().Format("2006-01-02 15:04")
+									}
+									sub := ts
+									if entry.Count > 0 {
+										sub = fmt.Sprintf("%s · %d 条书签", ts, entry.Count)
+									}
+									rows = append(rows, versionRow(
+										fmt.Sprintf("版本 #%d", entry.DisplaySeq()),
+										sub,
+										editing,
+										selMap[entry.File],
+										func() {
+											next := cloneMap(remoteSelected.Get())
+											if next[entry.File] {
+												delete(next, entry.File)
+											} else {
+												next[entry.File] = true
+											}
+											remoteSelected.Set(next)
+										},
+										func() { m.InspectRemoteVersion(entry) },
+										func() { m.RestoreRemoteVersion(entry) },
+										func() { m.DeleteRemoteVersion(entry) },
+									))
+								}
 							}
-							rows = append(rows, versionRow(
-								fmt.Sprintf("版本 #%d", entry.DisplaySeq()),
-								sub,
-								func() { m.InspectRemoteVersion(entry) },
-								func() { m.RestoreRemoteVersion(entry) },
-								func() { m.DeleteRemoteVersion(entry) },
-							))
+
+							countForHeader := 0
+							if isWebDAV {
+								countForHeader = len(versions)
+							}
+							headerNode := sectionHeader(
+								"WebDAV 远端版本",
+								countForHeader,
+								editing && isWebDAV && len(versions) > 0,
+								selCount,
+								nil,
+								func() {
+									snapEditing.Set(false)
+									snapSelected.Set(map[string]bool{})
+									remoteSelected.Set(map[string]bool{})
+									remoteEditing.Set(true)
+								},
+								func() {
+									if allSelected {
+										remoteSelected.Set(map[string]bool{})
+										return
+									}
+									next := make(map[string]bool, len(versions))
+									for _, v := range versions {
+										next[v.File] = true
+									}
+									remoteSelected.Set(next)
+								},
+								func() {
+									remoteEditing.Set(false)
+									remoteSelected.Set(map[string]bool{})
+								},
+								allSelected,
+							)
+							hint := "点按任意版本可对比差异，向左滑动可对比、恢复或删除。"
+							if editing {
+								hint = "点按版本可多选，点击底部按钮批量删除。"
+							}
+							return core.View{
+								Class: "gap-1.5",
+								Children: []core.Node{
+									headerNode,
+									sectionCard(rows),
+									core.Text{Class: "text-[12px] text-gv-fg3 px-4 pt-0.5 leading-[17px]", Content: hint},
+								},
+							}
+						}),
+						core.Dynamic(func(cx *core.Scope) core.Node {
+							snaps := m.Metadata.Get().LocalSnapshots
+							editing := snapEditing.Get()
+							selMap := snapSelected.Get()
+							selCount := 0
+							for _, s := range snaps {
+								if selMap[s.ID] {
+									selCount++
+								}
+							}
+							allSelected := len(snaps) > 0 && selCount == len(snaps)
+
+							var rows []core.Node
+							if len(snaps) == 0 {
+								rows = append(rows, core.View{Class: "px-4 py-4", Children: []core.Node{
+									core.Text{Class: "text-[15px] text-gv-fg2", Content: "合并或恢复版本前，系统会自动生成本地回滚快照。"},
+								}})
+							} else {
+								for _, s := range snaps {
+									snap := s
+									rows = append(rows, versionRow(
+										snap.Label,
+										fmt.Sprintf("%s · %d 条书签", snap.CreatedAt.Local().Format("2006-01-02 15:04"), snap.Count),
+										editing,
+										selMap[snap.ID],
+										func() {
+											next := cloneMap(snapSelected.Get())
+											if next[snap.ID] {
+												delete(next, snap.ID)
+											} else {
+												next[snap.ID] = true
+											}
+											snapSelected.Set(next)
+										},
+										func() { m.ShowDiff("本地快照："+snap.Label, snap.Nodes) },
+										func() { m.RestoreLocalSnapshot(snap) },
+										func() { m.DeleteLocalSnapshot(snap.ID) },
+									))
+								}
+							}
+							headerNode := sectionHeader(
+								"本地安全快照",
+								len(snaps),
+								editing && len(snaps) > 0,
+								selCount,
+								nil,
+								func() {
+									remoteEditing.Set(false)
+									remoteSelected.Set(map[string]bool{})
+									snapSelected.Set(map[string]bool{})
+									snapEditing.Set(true)
+								},
+								func() {
+									if allSelected {
+										snapSelected.Set(map[string]bool{})
+										return
+									}
+									next := make(map[string]bool, len(snaps))
+									for _, s := range snaps {
+										next[s.ID] = true
+									}
+									snapSelected.Set(next)
+								},
+								func() {
+									snapEditing.Set(false)
+									snapSelected.Set(map[string]bool{})
+								},
+								allSelected,
+							)
+							return core.View{
+								Class: "gap-1.5",
+								Children: []core.Node{
+									headerNode,
+									sectionCard(rows),
+								},
+							}
+						}),
+					),
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						rEdit := remoteEditing.Get()
+						sEdit := snapEditing.Get()
+						if !rEdit && !sEdit {
+							return nil
 						}
-					}
-					return iosSection(fmt.Sprintf("WebDAV 远端版本（%d）", len(versions)), "点按任意版本可对比差异，向左滑动可对比、恢复或删除。", rows...)
-				}),
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					snaps := m.Metadata.Get().LocalSnapshots
-					var rows []core.Node
-					if len(snaps) == 0 {
-						rows = append(rows, core.View{Class: "px-4 py-4", Children: []core.Node{
-							core.Text{Class: "text-[15px] text-gv-fg2", Content: "合并或恢复版本前，系统会自动生成本地回滚快照。"},
-						}})
-					} else {
-						for _, s := range snaps {
-							snap := s
-							rows = append(rows, versionRow(
-								snap.Label,
-								fmt.Sprintf("%s · %d 条书签", snap.CreatedAt.Local().Format("2006-01-02 15:04"), snap.Count),
-								func() { m.ShowDiff("本地快照："+snap.Label, snap.Nodes) },
-								func() { m.RestoreLocalSnapshot(snap) },
-								func() { m.DeleteLocalSnapshot(snap.ID) },
-							))
+						count := 0
+						busy := false
+						var onDelete func()
+						if rEdit {
+							selMap := remoteSelected.Get()
+							files := make([]string, 0, countMap(selMap))
+							for _, v := range m.RemoteVersions.Get() {
+								if selMap[v.File] {
+									files = append(files, v.File)
+								}
+							}
+							count = len(files)
+							busy = m.VersionsBusy.Get()
+							onDelete = func() {
+								m.DeleteRemoteVersions(files, func() {
+									remoteEditing.Set(false)
+									remoteSelected.Set(map[string]bool{})
+								})
+							}
+						} else {
+							selMap := snapSelected.Get()
+							ids := make([]string, 0, countMap(selMap))
+							for _, s := range m.Metadata.Get().LocalSnapshots {
+								if selMap[s.ID] {
+									ids = append(ids, s.ID)
+								}
+							}
+							count = len(ids)
+							onDelete = func() {
+								m.DeleteLocalSnapshots(ids, func() {
+									snapEditing.Set(false)
+									snapSelected.Set(map[string]bool{})
+								})
+							}
 						}
-					}
-					return iosSection(fmt.Sprintf("本地安全快照（%d）", len(snaps)), "", rows...)
-				}),
-			),
+						label := "请选择要删除的项"
+						btnClass := "flex-row items-center justify-center gap-2 h-[48px] rounded-full bg-gv-card border border-gv-line opacity-60"
+						textClass := "text-[16px] font-semibold text-gv-fg2"
+						if count > 0 && !busy {
+							label = fmt.Sprintf("删除已选 (%d)", count)
+							btnClass = "flex-row items-center justify-center gap-2 h-[48px] rounded-full bg-gv-danger active:opacity-80"
+							textClass = "text-[16px] font-semibold text-white"
+						} else if busy {
+							label = "正在删除…"
+						}
+						return core.View{
+							Class: "absolute left-4 right-4",
+							StyleFunc: func() core.Style {
+								return core.Style{Bottom: core.Pt(ui.TabBarInset(cx) + 12)}
+							},
+							Children: []core.Node{
+								core.View{
+									Role:  core.RoleButton,
+									Class: btnClass,
+									Style: core.Style{BorderCurve: core.BorderCurveContinuous},
+									OnPress: func(core.PressEvent) {
+										if count > 0 && !busy {
+											onDelete()
+										}
+									},
+									Children: []core.Node{
+										core.Text{Class: textClass, Content: label},
+									},
+								},
+							},
+						}
+					}),
+				},
+			},
 		},
 	}, ui.NavHeader{
 		Title:  "版本历史",

@@ -28,6 +28,18 @@ func MainWindowView(cx *core.Scope, m *AppModel) core.Node {
 	bindShortcuts(cx, m)
 	m.RegisterGlobalShortcut()
 
+	// Desktop: auto pull-then-push whenever returning to foreground from background/hidden.
+	prevLifecycle := cx.Env().Lifecycle()
+	cx.Effect(func() {
+		cur := cx.Env().Lifecycle()
+		if cur == core.LifecycleActive && prevLifecycle != core.LifecycleActive {
+			if m.Config.Get().IsConfigured() {
+				m.SyncPullThenPush(true)
+			}
+		}
+		prevLifecycle = cur
+	})
+
 	shellW := core.NewSignal[float32](cx, 0)
 	return core.View{
 		TestID: "main-window-root",
@@ -271,16 +283,16 @@ func sidebarView(cx *core.Scope, m *AppModel) core.Node {
 			core.View{
 				Class: "px-2.5 pb-1.5 gap-px",
 				Children: []core.Node{
-					sidebarRow("全部书签", lucide.LayoutGrid, 0x2f6fe4, m.VisibleCount, isFilter(FilterAll), func() { m.SetFilter(SidebarFilter{Kind: FilterAll}) }),
+					sidebarRow("全部书签", lucide.Bookmark, 0x007aff, m.VisibleCount, isFilter(FilterAll), func() { m.SetFilter(SidebarFilter{Kind: FilterAll}) }),
 				},
 			},
 			core.Scroll{
 				Class: "flex-1 px-2.5 pb-3",
 				Children: []core.Node{
 					sectionLabel("分类"),
-					sidebarRow("剪贴板收件箱", lucide.Inbox, 0x14a38b, func() int { return len(m.InboxEntries()) }, isFilter(FilterInbox), func() { m.SetFilter(SidebarFilter{Kind: FilterInbox}) }),
-					sidebarRow("最近添加", lucide.Sparkles, 0x2fb35a, m.RecentCount, isFilter(FilterRecent), func() { m.SetFilter(SidebarFilter{Kind: FilterRecent}) }),
-					sidebarRow("重复与整理", lucide.Copy, 0xf08a0a, func() int {
+					sidebarRow("剪贴板收件箱", lucide.Inbox, 0x009fb7, func() int { return len(m.InboxEntries()) }, isFilter(FilterInbox), func() { m.SetFilter(SidebarFilter{Kind: FilterInbox}) }),
+					sidebarRow("最近添加", lucide.Clock, 0x34c759, m.RecentCount, isFilter(FilterRecent), func() { m.SetFilter(SidebarFilter{Kind: FilterRecent}) }),
+					sidebarRow("重复与整理", lucide.ShieldCheck, 0xff9500, func() int {
 						nodes := m.Nodes.Get()
 						return len(keptcore.BuildDuplicateGroups(nodes)) + len(keptcore.FindTrackingBookmarks(nodes)) + len(keptcore.FindEmptyFolders(nodes))
 					}, isFilter(FilterDuplicates), func() { m.SetFilter(SidebarFilter{Kind: FilterDuplicates}) }),
@@ -313,13 +325,13 @@ func sidebarView(cx *core.Scope, m *AppModel) core.Node {
 					}),
 
 					sectionLabel("管理"),
-					sidebarRow("版本历史", lucide.ArchiveRestore, 0x8860c5, func() int {
+					sidebarRow("版本历史", lucide.ArchiveRestore, 0xaf52de, func() int {
 						return len(m.RemoteVersions.Get()) + len(m.Metadata.Get().LocalSnapshots)
 					}, func() bool { return m.Route.Get() == RouteVersions }, func() {
 						m.Route.Set(RouteVersions)
 						m.RefreshRemoteVersions()
 					}),
-					sidebarRow("同步日志", lucide.FileText, 0x5c708a, func() int { return len(m.Metadata.Get().SyncLogs) }, func() bool { return m.Route.Get() == RouteLogs }, func() { m.Route.Set(RouteLogs) }),
+					sidebarRow("同步日志", lucide.ScrollText, 0x636366, func() int { return len(m.Metadata.Get().SyncLogs) }, func() bool { return m.Route.Get() == RouteLogs }, func() { m.Route.Set(RouteLogs) }),
 					sidebarRow("设置", lucide.Settings, 0x8e8e93, nil, func() bool { return m.Route.Get() == RouteSettings }, func() { m.Route.Set(RouteSettings) }),
 				},
 			},

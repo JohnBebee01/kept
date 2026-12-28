@@ -138,6 +138,8 @@ type AppModel struct {
 	// Clipboard banner & monitoring
 	BannerEntry      *core.Signal[*keptcore.ClipboardEntry]
 	lastClipCount    int64
+	clipAlertOpen    bool
+	syncPending      bool
 	clipStop         chan struct{}
 	autoPushTimer    *time.Timer
 	pullTimerStop    chan struct{}
@@ -155,6 +157,11 @@ type AppModel struct {
 	// Sync & Versions
 	SyncState         *core.Signal[SyncStatus]
 	SyncLabel         *core.Signal[string]
+	TestOpStatus      *core.Signal[string] // "" | "busy" | "ok" | "error"
+	PullOpStatus      *core.Signal[string] // "" | "busy" | "ok" | "error"
+	PushOpStatus      *core.Signal[string] // "" | "busy" | "ok" | "error"
+	VersionsOpStatus  *core.Signal[string] // "" | "busy" | "ok" | "error"
+	SyncBadgeStatus   *core.Signal[string] // "" | "busy" | "ok" | "error" (auto-resets)
 	LogStatusFilter   *core.Signal[string] // all / ok / error
 	LogProviderFilter *core.Signal[string] // all / webdav / gist
 	RemoteVersions  *core.Signal[[]keptcore.WebDavVersionEntry]
@@ -258,6 +265,11 @@ func NewAppModel(app *core.Scope, dataDir string) *AppModel {
 
 		SyncState:         core.NewSignal(app, SyncIdle),
 		SyncLabel:         core.NewSignal(app, ""),
+		TestOpStatus:      core.NewSignal(app, ""),
+		PullOpStatus:      core.NewSignal(app, ""),
+		PushOpStatus:      core.NewSignal(app, ""),
+		VersionsOpStatus:  core.NewSignal(app, ""),
+		SyncBadgeStatus:   core.NewSignal(app, ""),
 		LogStatusFilter:   core.NewSignal(app, "all"),
 		LogProviderFilter: core.NewSignal(app, "all"),
 		RemoteVersions:  core.NewSignalFunc(app, []keptcore.WebDavVersionEntry{}, neverEqual[[]keptcore.WebDavVersionEntry]),
@@ -709,6 +721,13 @@ func (m *AppModel) SaveDraft() {
 				p.AddedAt[norm] = t
 				delete(p.AddedAt, oldURL)
 			}
+			if p.DeletedURLs == nil {
+				p.DeletedURLs = map[string]time.Time{}
+			}
+			p.DeletedURLs[keptcore.CanonicalURLKey(oldURL)] = time.Now()
+		}
+		if p.DeletedURLs != nil {
+			delete(p.DeletedURLs, keptcore.CanonicalURLKey(norm))
 		}
 		if note := strings.TrimSpace(m.QuickNote.Get()); note != "" {
 			p.Notes[norm] = note
@@ -744,6 +763,9 @@ func (m *AppModel) AddBookmark(title, rawURL, folderPath string, note string) {
 	key := keptcore.CanonicalURLKey(norm)
 	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
 		p.AddedAt[norm] = time.Now()
+		if p.DeletedURLs != nil {
+			delete(p.DeletedURLs, key)
+		}
 		if folderPath != "" {
 			p.RecentFolders = prependRecentFolder(p.RecentFolders, folderPath, 6)
 		}
@@ -822,10 +844,77 @@ func (m *AppModel) DeleteBookmark(b keptcore.BookmarkItem) {
 	)
 }
 
+func (m *AppModel) recordDeletedURLs(urls ...string) {
+	if len(urls) == 0 {
+		return
+	}
+	now := time.Now()
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		if p.DeletedURLs == nil {
+			p.DeletedURLs = map[string]time.Time{}
+		}
+		for _, u := range urls {
+			if k := keptcore.CanonicalURLKey(u); k != "" {
+				p.DeletedURLs[k] = now
+			}
+		}
+		return p
+	})
+}
+
+func (m *AppModel) clearDeletedURLs(urls ...string) {
+	if len(urls) == 0 {
+		return
+	}
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		if p.DeletedURLs == nil {
+			return p
+		}
+		for _, u := range urls {
+			delete(p.DeletedURLs, keptcore.CanonicalURLKey(u))
+		}
+		return p
+	})
+}
+
+func (m *AppModel) recordDeletedFolders(paths ...string) {
+	if len(paths) == 0 {
+		return
+	}
+	now := time.Now()
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		if p.DeletedFolders == nil {
+			p.DeletedFolders = map[string]time.Time{}
+		}
+		for _, path := range paths {
+			if clean := strings.TrimSpace(path); clean != "" {
+				p.DeletedFolders[clean] = now
+			}
+		}
+		return p
+	})
+}
+
+func (m *AppModel) clearDeletedFolders(paths ...string) {
+	if len(paths) == 0 {
+		return
+	}
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		if p.DeletedFolders == nil {
+			return p
+		}
+		for _, path := range paths {
+			delete(p.DeletedFolders, strings.TrimSpace(path))
+		}
+		return p
+	})
+}
+
 func (m *AppModel) deleteBookmarkNow(b keptcore.BookmarkItem) {
 	prev := keptcore.CloneNodes(m.Nodes.Get())
 	next := keptcore.CloneNodes(prev)
 	keptcore.RemoveBookmark(&next, b.ID)
+	m.recordDeletedURLs(b.URL)
 	m.Nodes.Set(next)
 	m.PersistNodes()
 	m.RebuildIndex()
@@ -834,10 +923,12 @@ func (m *AppModel) deleteBookmarkNow(b keptcore.BookmarkItem) {
 		m.SelectedID.Set(items[0].ID)
 	}
 	m.ToastUndo("已删除书签", b.Title, "撤销", func() {
+		m.clearDeletedURLs(b.URL)
 		m.Nodes.Set(prev)
 		m.PersistNodes()
 		m.RebuildIndex()
 		m.SelectedID.Set(b.ID)
+		m.scheduleAutoPush()
 	})
 }
 
@@ -897,9 +988,19 @@ func (m *AppModel) SubmitFolderModal() {
 			path = st.ParentPath + " / " + name
 		}
 		keptcore.EnsureFolder(&next, path)
+		m.clearDeletedFolders(path)
+		if st.ParentPath != "" {
+			exp := map[string]bool{}
+			for k, v := range m.ExpandedFolders.Get() {
+				exp[k] = v
+			}
+			exp[st.ParentPath] = true
+			m.ExpandedFolders.Set(exp)
+		}
 		m.Nodes.Set(next)
 		m.PersistNodes()
 		m.RebuildIndex()
+		m.scheduleAutoPush()
 		m.ToastSuccess("已创建文件夹", path)
 	}
 	m.FolderModal.Set(FolderModalState{})
@@ -916,6 +1017,7 @@ func (m *AppModel) DeleteFolder(path string) {
 			if !keptcore.DeleteFolder(&next, path) {
 				return
 			}
+			m.recordDeletedFolders(path)
 			m.Nodes.Set(next)
 			m.PersistNodes()
 			m.RebuildIndex()
@@ -924,9 +1026,11 @@ func (m *AppModel) DeleteFolder(path string) {
 			}
 			m.scheduleAutoPush()
 			m.ToastUndo("已删除文件夹", path, "撤销", func() {
+				m.clearDeletedFolders(path)
 				m.Nodes.Set(prev)
 				m.PersistNodes()
 				m.RebuildIndex()
+				m.scheduleAutoPush()
 			})
 		},
 	)
@@ -937,14 +1041,7 @@ func (m *AppModel) DeleteFolder(path string) {
 func (m *AppModel) startClipboardWatcher() {
 	m.stopClipboardWatcher()
 	if m.Scope.Env().OS() == core.OSIOS {
-		// NSGo v0.7.0 does not implement ClipboardChangeCount on iOS.
-		// Auto-read once after launch so copied links surface immediately.
-		go func() {
-			time.Sleep(450 * time.Millisecond)
-			m.Scope.Post(func() {
-				m.checkClipboardOnceIOS(false)
-			})
-		}()
+		// iOS checks clipboard from mobileShellView's Lifecycle effect (cold start + resume).
 		return
 	}
 	if !m.Metadata.Get().ClipboardMonitorEnabled {
@@ -1005,7 +1102,13 @@ func (m *AppModel) SetClipboardMonitor(on bool) {
 }
 
 func (m *AppModel) checkClipboardOnceIOS(manual bool) {
+	if m.clipAlertOpen {
+		return
+	}
 	m.Scope.ReadClipboard(func(text string) {
+		if m.clipAlertOpen {
+			return
+		}
 		trimmed := strings.TrimSpace(text)
 		if trimmed == "" {
 			if manual {
@@ -1026,21 +1129,32 @@ func (m *AppModel) checkClipboardOnceIOS(manual bool) {
 		}
 		meta := m.Metadata.Get()
 		key := keptcore.CanonicalURLKey(u)
-		if !manual && meta.IgnoreExistingClipboardURLs && keptcore.ExistingURLKeys(m.Nodes.Get())[key] {
-			return
+		// Single source of truth: any link already sitting in ClipboardInbox (ignored or pending)
+		// persists across app restarts and will not re-pop until deleted or bookmarked.
+		if !manual {
+			for _, e := range meta.ClipboardInbox {
+				if !e.Dismissed && keptcore.CanonicalURLKey(e.URL) == key {
+					return
+				}
+			}
+			if meta.IgnoreExistingClipboardURLs && keptcore.ExistingURLKeys(m.Nodes.Get())[key] {
+				return
+			}
 		}
 		m.handleDetectedClipboardURL(u, manual)
 		if m.WindowScope != nil {
 			title := keptcore.FallbackTitle(u)
+			m.clipAlertOpen = true
 			m.WindowScope.ShowAlert(core.AlertConfig{
 				Title:   "检测到剪贴板链接",
 				Message: u,
 				Actions: []core.AlertAction{
-					{Label: "预览并收藏"},
 					{Label: "忽略", Role: core.AlertCancel},
+					{Label: "预览并收藏"},
 				},
 			}, func(idx int) {
-				if idx == 0 {
+				m.clipAlertOpen = false
+				if idx == 1 {
 					m.OpenQuickPreview(u, title)
 				}
 			})
@@ -1094,9 +1208,11 @@ func (m *AppModel) handleDetectedClipboardURL(rawURL string, force bool) {
 		return p
 	})
 	m.BannerEntry.Set(&entry)
-	m.ToastUndo("检测到剪贴板新链接", entry.Title, "预览并收藏", func() {
-		m.OpenQuickPreview(entry.URL, entry.Title)
-	})
+	if m.Scope.Env().OS() != core.OSIOS {
+		m.ToastUndo("检测到剪贴板新链接", entry.Title, "预览并收藏", func() {
+			m.OpenQuickPreview(entry.URL, entry.Title)
+		})
+	}
 
 	if meta.AutoFetchTitle {
 		go func(target string) {
@@ -1286,19 +1402,23 @@ func (m *AppModel) DeleteAllEmptyFolders() {
 			prev := keptcore.CloneNodes(m.Nodes.Get())
 			next := keptcore.CloneNodes(prev)
 			removed := 0
+			var removedPaths []string
 			for _, p := range empties {
 				if keptcore.DeleteFolder(&next, p) {
 					removed++
+					removedPaths = append(removedPaths, p)
 				}
 			}
 			if removed == 0 {
 				return
 			}
+			m.recordDeletedFolders(removedPaths...)
 			m.Nodes.Set(next)
 			m.PersistNodes()
 			m.RebuildIndex()
 			m.scheduleAutoPush()
 			m.ToastUndo("已清理空文件夹", fmt.Sprintf("移除 %d 个空目录", removed), "撤销", func() {
+				m.clearDeletedFolders(removedPaths...)
 				m.Nodes.Set(prev)
 				m.PersistNodes()
 				m.RebuildIndex()
@@ -1474,23 +1594,28 @@ func (m *AppModel) DeleteDomainBookmarks(res keptcore.DomainCheckResult) {
 			prev := keptcore.CloneNodes(m.Nodes.Get())
 			next := keptcore.CloneNodes(prev)
 			removed := 0
+			var removedURLs []string
 			for _, item := range res.Items {
 				if keptcore.RemoveBookmark(&next, item.ID) {
 					removed++
+					removedURLs = append(removedURLs, item.URL)
 				}
 			}
 			if removed == 0 {
 				return
 			}
+			m.recordDeletedURLs(removedURLs...)
 			m.Nodes.Set(next)
 			m.PersistNodes()
 			m.RebuildIndex()
 			m.DismissDomainCheckResult(res.Domain)
 			m.scheduleAutoPush()
 			m.ToastUndo("已删除域名下书签", fmt.Sprintf("%s（移除 %d 条）", res.Domain, removed), "撤销", func() {
+				m.clearDeletedURLs(removedURLs...)
 				m.Nodes.Set(prev)
 				m.PersistNodes()
 				m.RebuildIndex()
+				m.scheduleAutoPush()
 			})
 		},
 	)
@@ -1727,9 +1852,203 @@ func (m *AppModel) scheduleAutoPush() {
 	if m.autoPushTimer != nil {
 		m.autoPushTimer.Stop()
 	}
+	// Always pull & merge remote first before uploading to prevent overwriting other devices.
 	m.autoPushTimer = time.AfterFunc(2500*time.Millisecond, func() {
-		m.Scope.Post(func() { m.PushRemote(false) })
+		m.Scope.Post(func() { m.SyncPullThenPush(true) })
 	})
+}
+
+// SyncPullThenPush pulls remote bookmarks, merges with local, and only pushes if the merged tree
+// differs from remote (safe on cold start, foreground resume, and after every local edit).
+// recordNewlySyncedBookmarks records AddedAt for bookmarks that arrived from remote
+// during an incremental sync (skipped when local was empty so an initial full pull doesn't
+// flood "最近添加" with every historical bookmark).
+func (m *AppModel) recordNewlySyncedBookmarks(prevNodes, nextNodes []keptcore.SyncNode) {
+	if len(prevNodes) == 0 {
+		return
+	}
+	prevKeys := keptcore.ExistingURLKeys(prevNodes)
+	now := time.Now()
+	var added []string
+	for _, b := range keptcore.FlattenBookmarks(nextNodes) {
+		k := keptcore.CanonicalURLKey(b.URL)
+		if !prevKeys[k] {
+			added = append(added, b.URL)
+		}
+	}
+	if len(added) == 0 {
+		return
+	}
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		if p.AddedAt == nil {
+			p.AddedAt = map[string]time.Time{}
+		}
+		for _, u := range added {
+			if _, exists := p.AddedAt[u]; !exists {
+				p.AddedAt[u] = now
+			}
+		}
+		return p
+	})
+}
+
+func (m *AppModel) flashStatus(sig *core.Signal[string], status string) {
+	sig.Set(status)
+	if status == "ok" || status == "error" {
+		time.AfterFunc(2400*time.Millisecond, func() {
+			m.Scope.Post(func() {
+				if sig.Get() == status {
+					sig.Set("")
+				}
+			})
+		})
+	}
+}
+
+func (m *AppModel) SyncPullThenPush(silent bool) {
+	cfg := m.Config.Get()
+	if !cfg.IsConfigured() {
+		return
+	}
+	if m.SyncState.Get() == SyncBusy {
+		m.syncPending = true
+		return
+	}
+	localSnapshot := keptcore.CloneNodes(m.Nodes.Get())
+	metaSnap := m.Metadata.Get()
+	delURLs := metaSnap.DeletedURLs
+	delFolders := metaSnap.DeletedFolders
+	lastSyncedHash := metaSnap.LastSyncedHash
+	m.SyncState.Set(SyncBusy)
+	m.SyncLabel.Set("正在同步…")
+	m.PullOpStatus.Set("busy")
+	m.SyncBadgeStatus.Set("busy")
+
+	go func() {
+		ctx := context.Background()
+		var remotePayload keptcore.BookmarkPayload
+		var err error
+		if cfg.SyncProvider == keptcore.ProviderWebDAV {
+			remotePayload, err = m.WebDAV.PullBookmarks(ctx, cfg, keptcore.WebDAVBookmarksPath)
+		} else {
+			remotePayload, err = m.Gist.PullBookmarks(ctx, cfg)
+		}
+		if err != nil {
+			m.Scope.Post(func() {
+				m.SyncState.Set(SyncError)
+				m.SyncLabel.Set("同步失败")
+				m.PullOpStatus.Set("error")
+				m.flashStatus(m.SyncBadgeStatus, "error")
+				m.appendLog(cfg.SyncProvider, "sync", "error", err.Error())
+				if !silent {
+					m.ToastError("同步失败", err.Error())
+				}
+				if m.syncPending {
+					m.syncPending = false
+					m.SyncPullThenPush(true)
+				}
+			})
+			return
+		}
+
+		remoteHash, errR := keptcore.ComputeContentHash(remotePayload.Bookmarks)
+		localHash, errL := keptcore.ComputeContentHash(localSnapshot)
+
+		var merged []keptcore.SyncNode
+		if errR == nil && errL == nil && remoteHash == localHash {
+			merged = localSnapshot
+		} else if lastSyncedHash != "" && errL == nil && localHash == lastSyncedHash {
+			// Only remote changed since last sync: accept remote directly so stale
+			// local folders/bookmarks cannot resurrect deleted remote items.
+			merged = keptcore.CloneNodes(remotePayload.Bookmarks)
+		} else {
+			merged = keptcore.FilterTombstones(keptcore.MergeNodeLists(localSnapshot, remotePayload.Bookmarks), delURLs, delFolders)
+		}
+
+		mergedHash, errM := keptcore.ComputeContentHash(merged)
+		changedVsRemote := errR != nil || errM != nil || remoteHash != mergedHash
+		changedVsLocal := errL != nil || errM != nil || localHash != mergedHash
+
+		var summary string
+		pushed := false
+		if changedVsRemote {
+			if cfg.SyncProvider == keptcore.ProviderWebDAV {
+				var res keptcore.PushResult
+				res, err = m.WebDAV.PushBookmarks(ctx, cfg, merged, false)
+				if err == nil {
+					if res.Skipped {
+						summary = "内容无变更，已跳过上传"
+					} else if res.Version != nil {
+						pushed = true
+						summary = fmt.Sprintf("同步成功（%d 条 · 版本 #%d）", res.Count, res.Version.DisplaySeq())
+					} else {
+						pushed = true
+						summary = fmt.Sprintf("同步成功（%d 条）", res.Count)
+					}
+				}
+			} else {
+				var count int
+				count, err = m.Gist.PushBookmarks(ctx, cfg, merged)
+				if err == nil {
+					pushed = true
+					summary = fmt.Sprintf("同步成功（%d 条）", count)
+				}
+			}
+		} else {
+			summary = fmt.Sprintf("已是最新（%d 条）", keptcore.CountBookmarks(merged))
+		}
+
+		m.Scope.Post(func() {
+			if err != nil {
+				m.SyncState.Set(SyncError)
+				m.SyncLabel.Set("推送失败")
+				m.PullOpStatus.Set("ok")
+				m.PushOpStatus.Set("error")
+				m.flashStatus(m.SyncBadgeStatus, "error")
+				m.appendLog(cfg.SyncProvider, "sync", "error", err.Error())
+				if !silent {
+					m.ToastError("推送失败", err.Error())
+				}
+				return
+			}
+			if changedVsLocal {
+				m.recordNewlySyncedBookmarks(localSnapshot, merged)
+				m.Nodes.Set(merged)
+				m.PersistNodes()
+				m.RebuildIndex()
+			}
+			now := time.Now()
+			m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+				p.LastSyncDate = &now
+				p.LastSyncSummary = summary
+				if errM == nil && mergedHash != "" {
+					p.LastSyncedHash = mergedHash
+				}
+				return p
+			})
+			m.appendLog(cfg.SyncProvider, "sync", "ok", summary)
+			m.SyncState.Set(SyncIdle)
+			m.SyncLabel.Set("")
+			m.PullOpStatus.Set("ok")
+			m.flashStatus(m.SyncBadgeStatus, "ok")
+			if pushed {
+				m.PushOpStatus.Set("ok")
+			}
+			if !silent {
+				m.ToastSuccess("同步完成", summary)
+			}
+			if cfg.SyncProvider == keptcore.ProviderWebDAV {
+				m.RefreshRemoteVersions()
+			}
+			if pushed && cfg.AdvancedConcurrentSync {
+				m.runConcurrentBackup(cfg, merged)
+			}
+			if m.syncPending {
+				m.syncPending = false
+				m.SyncPullThenPush(true)
+			}
+		})
+	}()
 }
 
 func (m *AppModel) ImportConfigFromPath(path string) {
@@ -1759,6 +2078,7 @@ func (m *AppModel) TestConnection() {
 	}
 	m.SyncState.Set(SyncBusy)
 	m.SyncLabel.Set("正在测试连接…")
+	m.TestOpStatus.Set("busy")
 	go func() {
 		ctx := context.Background()
 		var msg string
@@ -1780,11 +2100,13 @@ func (m *AppModel) TestConnection() {
 			if err != nil {
 				m.SyncState.Set(SyncError)
 				m.SyncLabel.Set("连接失败")
+				m.TestOpStatus.Set("error")
 				m.ToastError("连接失败", err.Error())
 				return
 			}
 			m.SyncState.Set(SyncIdle)
 			m.SyncLabel.Set("")
+			m.TestOpStatus.Set("ok")
 			m.ToastSuccess("连接正常", msg)
 		})
 	}()
@@ -1800,6 +2122,7 @@ func (m *AppModel) PullRemote(overwrite, silent bool) {
 	}
 	m.SyncState.Set(SyncBusy)
 	m.SyncLabel.Set("正在拉取…")
+	m.PullOpStatus.Set("busy")
 	go func() {
 		ctx := context.Background()
 		var payload keptcore.BookmarkPayload
@@ -1813,6 +2136,8 @@ func (m *AppModel) PullRemote(overwrite, silent bool) {
 			if err != nil {
 				m.SyncState.Set(SyncError)
 				m.SyncLabel.Set("同步失败")
+				m.PullOpStatus.Set("error")
+				m.flashStatus(m.SyncBadgeStatus, "error")
 				m.appendLog(cfg.SyncProvider, "pull", "error", err.Error())
 				if !silent {
 					m.ToastError("拉取失败", err.Error())
@@ -1820,29 +2145,45 @@ func (m *AppModel) PullRemote(overwrite, silent bool) {
 				return
 			}
 			cur := m.Nodes.Get()
-			if len(cur) > 0 {
+			metaSnap := m.Metadata.Get()
+			var next []keptcore.SyncNode
+			if overwrite {
+				next = payload.Bookmarks
+				m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+					p.DeletedURLs = nil
+					p.DeletedFolders = nil
+					return p
+				})
+			} else if localHash, errL := keptcore.ComputeContentHash(cur); metaSnap.LastSyncedHash != "" && errL == nil && localHash == metaSnap.LastSyncedHash {
+				next = keptcore.CloneNodes(payload.Bookmarks)
+			} else {
+				next = keptcore.FilterTombstones(keptcore.MergeNodeLists(cur, payload.Bookmarks), metaSnap.DeletedURLs, metaSnap.DeletedFolders)
+			}
+			changed := !nodesContentEqual(cur, next)
+			if changed && len(cur) > 0 {
 				label := "拉取合并前备份"
 				if overwrite {
 					label = "远端覆盖前备份"
 				}
 				m.CreateLocalSnapshot(label, true)
 			}
-			var next []keptcore.SyncNode
-			if overwrite {
-				next = payload.Bookmarks
-			} else {
-				next = keptcore.MergeNodeLists(cur, payload.Bookmarks)
+			if changed {
+				m.recordNewlySyncedBookmarks(cur, next)
+				m.Nodes.Set(next)
+				m.PersistNodes()
+				m.RebuildIndex()
 			}
-			m.Nodes.Set(next)
-			m.PersistNodes()
-			m.RebuildIndex()
 
 			total := keptcore.CountBookmarks(next)
 			summary := fmt.Sprintf("拉取成功，共 %d 条书签", total)
 			now := time.Now()
+			syncedHash, _ := keptcore.ComputeContentHash(next)
 			m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
 				p.LastSyncDate = &now
 				p.LastSyncSummary = summary
+				if syncedHash != "" {
+					p.LastSyncedHash = syncedHash
+				}
 				return p
 			})
 			mode := "pull"
@@ -1852,8 +2193,13 @@ func (m *AppModel) PullRemote(overwrite, silent bool) {
 			m.appendLog(cfg.SyncProvider, mode, "ok", summary)
 			m.SyncState.Set(SyncIdle)
 			m.SyncLabel.Set("")
+			m.PullOpStatus.Set("ok")
+			m.flashStatus(m.SyncBadgeStatus, "ok")
 			if !silent {
 				m.ToastSuccess("同步完成", summary)
+			}
+			if cfg.SyncProvider == keptcore.ProviderWebDAV {
+				m.RefreshRemoteVersions()
 			}
 		})
 	}()
@@ -1866,12 +2212,28 @@ func (m *AppModel) PushRemote(force bool) {
 		return
 	}
 	nodes := keptcore.CloneNodes(m.Nodes.Get())
+	metaSnap := m.Metadata.Get()
+	delURLs := metaSnap.DeletedURLs
+	delFolders := metaSnap.DeletedFolders
 	m.SyncState.Set(SyncBusy)
 	m.SyncLabel.Set("正在推送…")
+	m.PushOpStatus.Set("busy")
 	go func() {
 		ctx := context.Background()
 		var summary string
 		var err error
+		if !force {
+			// Pull & merge remote before uploading to avoid overwriting other devices' changes.
+			var remotePayload keptcore.BookmarkPayload
+			if cfg.SyncProvider == keptcore.ProviderWebDAV {
+				remotePayload, err = m.WebDAV.PullBookmarks(ctx, cfg, keptcore.WebDAVBookmarksPath)
+			} else {
+				remotePayload, err = m.Gist.PullBookmarks(ctx, cfg)
+			}
+			if err == nil {
+				nodes = keptcore.FilterTombstones(keptcore.MergeNodeLists(nodes, remotePayload.Bookmarks), delURLs, delFolders)
+			}
+		}
 		if cfg.SyncProvider == keptcore.ProviderWebDAV {
 			var res keptcore.PushResult
 			res, err = m.WebDAV.PushBookmarks(ctx, cfg, nodes, force)
@@ -1893,19 +2255,28 @@ func (m *AppModel) PushRemote(force bool) {
 			if err != nil {
 				m.SyncState.Set(SyncError)
 				m.SyncLabel.Set("推送失败")
+				m.PushOpStatus.Set("error")
 				m.appendLog(cfg.SyncProvider, "push", "error", err.Error())
 				m.ToastError("推送失败", err.Error())
 				return
 			}
+			m.Nodes.Set(nodes)
+			m.PersistNodes()
+			m.RebuildIndex()
 			now := time.Now()
+			syncedHash, _ := keptcore.ComputeContentHash(nodes)
 			m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
 				p.LastSyncDate = &now
 				p.LastSyncSummary = summary
+				if syncedHash != "" {
+					p.LastSyncedHash = syncedHash
+				}
 				return p
 			})
 			m.appendLog(cfg.SyncProvider, "push", "ok", summary)
 			m.SyncState.Set(SyncIdle)
 			m.SyncLabel.Set("")
+			m.PushOpStatus.Set("ok")
 			m.ToastSuccess("推送完成", summary)
 			if m.Route.Get() == RouteVersions && cfg.SyncProvider == keptcore.ProviderWebDAV {
 				m.RefreshRemoteVersions()
@@ -1957,8 +2328,26 @@ func (m *AppModel) runConcurrentBackup(primaryCfg keptcore.SyncConfig, nodes []k
 	}()
 }
 
+func nodesContentEqual(a, b []keptcore.SyncNode) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	ha, errA := keptcore.ComputeContentHash(a)
+	hb, errB := keptcore.ComputeContentHash(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return ha == hb
+}
+
 func (m *AppModel) CreateLocalSnapshot(label string, silent bool) {
 	nodes := keptcore.CloneNodes(m.Nodes.Get())
+	if silent {
+		existing := m.Metadata.Get().LocalSnapshots
+		if len(existing) > 0 && nodesContentEqual(existing[0].Nodes, nodes) {
+			return
+		}
+	}
 	snap := keptcore.LocalSnapshot{
 		ID:        keptcore.NewID(),
 		Label:     label,
@@ -1967,6 +2356,9 @@ func (m *AppModel) CreateLocalSnapshot(label string, silent bool) {
 		Nodes:     nodes,
 	}
 	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		if silent && len(p.LocalSnapshots) > 0 && nodesContentEqual(p.LocalSnapshots[0].Nodes, nodes) {
+			return p
+		}
 		p.LocalSnapshots = append([]keptcore.LocalSnapshot{snap}, p.LocalSnapshots...)
 		if len(p.LocalSnapshots) > 30 {
 			p.LocalSnapshots = p.LocalSnapshots[:30]
@@ -1979,12 +2371,22 @@ func (m *AppModel) CreateLocalSnapshot(label string, silent bool) {
 }
 
 func (m *AppModel) RestoreLocalSnapshot(snap keptcore.LocalSnapshot) {
-	m.CreateLocalSnapshot("恢复本地快照前备份", true)
+	if !nodesContentEqual(m.Nodes.Get(), snap.Nodes) {
+		m.CreateLocalSnapshot("恢复本地快照前备份", true)
+	}
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		p.DeletedURLs = nil
+		p.DeletedFolders = nil
+		return p
+	})
 	m.Nodes.Set(keptcore.CloneNodes(snap.Nodes))
 	m.PersistNodes()
 	m.RebuildIndex()
 	m.appendLog(m.Config.Get().SyncProvider, "restore-local", "ok", "已恢复快照："+snap.Label)
 	m.ToastSuccess("已恢复快照", snap.Label)
+	if m.Config.Get().IsConfigured() {
+		m.PushRemote(false)
+	}
 }
 
 func (m *AppModel) DeleteLocalSnapshot(id string) {
@@ -2007,6 +2409,44 @@ func (m *AppModel) DeleteLocalSnapshot(id string) {
 	)
 }
 
+func (m *AppModel) DeleteLocalSnapshots(ids []string, onDone func()) {
+	if len(ids) == 0 {
+		return
+	}
+	drop := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		drop[id] = true
+	}
+	count := len(drop)
+	title := "删除选中快照"
+	msg := fmt.Sprintf("确定删除选中的 %d 个本地安全快照？此操作不可撤销。", count)
+	if count == len(m.Metadata.Get().LocalSnapshots) {
+		title = "清空本地快照"
+		msg = fmt.Sprintf("确定清空全部 %d 个本地安全快照？此操作不可撤销。", count)
+	}
+	m.ConfirmDanger(
+		title,
+		msg,
+		fmt.Sprintf("删除 (%d)", count),
+		func() {
+			m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+				out := make([]keptcore.LocalSnapshot, 0, len(p.LocalSnapshots))
+				for _, s := range p.LocalSnapshots {
+					if !drop[s.ID] {
+						out = append(out, s)
+					}
+				}
+				p.LocalSnapshots = out
+				return p
+			})
+			m.ToastInfo("已删除本地快照", fmt.Sprintf("共删除 %d 个快照", count))
+			if onDone != nil {
+				onDone()
+			}
+		},
+	)
+}
+
 func (m *AppModel) ShowDiff(label string, target []keptcore.SyncNode) {
 	d := keptcore.Diff(m.Nodes.Get(), target)
 	m.DiffLabel.Set(label)
@@ -2020,15 +2460,18 @@ func (m *AppModel) RefreshRemoteVersions() {
 		return
 	}
 	m.VersionsBusy.Set(true)
+	m.VersionsOpStatus.Set("busy")
 	go func() {
 		list, err := m.WebDAV.ListVersions(context.Background(), cfg)
 		m.Scope.Post(func() {
 			m.VersionsBusy.Set(false)
 			if err != nil {
+				m.flashStatus(m.VersionsOpStatus, "error")
 				m.ToastError("读取版本列表失败", err.Error())
 				return
 			}
 			m.RemoteVersions.Set(list)
+			m.flashStatus(m.VersionsOpStatus, "ok")
 		})
 	}()
 }
@@ -2060,13 +2503,23 @@ func (m *AppModel) RestoreRemoteVersion(entry keptcore.WebDavVersionEntry) {
 				m.ToastError("恢复版本失败", err.Error())
 				return
 			}
-			m.CreateLocalSnapshot(fmt.Sprintf("恢复远端 #%d 前备份", entry.DisplaySeq()), true)
+			if !nodesContentEqual(m.Nodes.Get(), payload.Bookmarks) {
+				m.CreateLocalSnapshot(fmt.Sprintf("恢复远端 #%d 前备份", entry.DisplaySeq()), true)
+			}
+			m.ShowDiff(fmt.Sprintf("远端版本 #%d (%s)", entry.DisplaySeq(), entry.File), payload.Bookmarks)
+			m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+				p.DeletedURLs = nil
+				p.DeletedFolders = nil
+				return p
+			})
 			m.Nodes.Set(payload.Bookmarks)
 			m.PersistNodes()
 			m.RebuildIndex()
 			m.appendLog(keptcore.ProviderWebDAV, "restore", "ok", fmt.Sprintf("已恢复远端版本 #%d", entry.DisplaySeq()))
-			m.ShowDiff(fmt.Sprintf("远端版本 #%d (%s)", entry.DisplaySeq(), entry.File), payload.Bookmarks)
 			m.ToastSuccess("恢复成功", fmt.Sprintf("已恢复到远端版本 #%d", entry.DisplaySeq()))
+			if m.Config.Get().IsConfigured() {
+				m.PushRemote(false)
+			}
 		})
 	}()
 }
@@ -2087,6 +2540,60 @@ func (m *AppModel) DeleteRemoteVersion(entry keptcore.WebDavVersionEntry) {
 					}
 					m.RefreshRemoteVersions()
 					m.ToastInfo("已删除远端版本", fmt.Sprintf("#%d", entry.DisplaySeq()))
+				})
+			}()
+		},
+	)
+}
+
+func (m *AppModel) DeleteRemoteVersions(files []string, onDone func()) {
+	cfg := m.Config.Get()
+	if cfg.SyncProvider != keptcore.ProviderWebDAV || len(files) == 0 {
+		return
+	}
+	seen := make(map[string]bool, len(files))
+	unique := make([]string, 0, len(files))
+	for _, f := range files {
+		if f != "" && !seen[f] {
+			seen[f] = true
+			unique = append(unique, f)
+		}
+	}
+	if len(unique) == 0 {
+		return
+	}
+	title := "删除选中版本"
+	msg := fmt.Sprintf("确定永久删除选中的 %d 个 WebDAV 远端版本？此操作不可撤销。", len(unique))
+	if len(unique) == len(m.RemoteVersions.Get()) {
+		title = "清空远端版本"
+		msg = fmt.Sprintf("确定永久删除全部 %d 个 WebDAV 远端版本？此操作不可撤销。", len(unique))
+	}
+	m.ConfirmDanger(
+		title,
+		msg,
+		fmt.Sprintf("删除 (%d)", len(unique)),
+		func() {
+			m.VersionsBusy.Set(true)
+			m.VersionsOpStatus.Set("busy")
+			go func() {
+				deleted, err := m.WebDAV.DeleteVersions(context.Background(), cfg, unique)
+				m.Scope.Post(func() {
+					m.VersionsBusy.Set(false)
+					if err != nil {
+						m.flashStatus(m.VersionsOpStatus, "error")
+						if deleted > 0 {
+							m.RefreshRemoteVersions()
+							m.ToastError("部分远端版本删除失败", fmt.Sprintf("已删除 %d/%d：%s", deleted, len(unique), err.Error()))
+						} else {
+							m.ToastError("删除远端版本失败", err.Error())
+						}
+						return
+					}
+					m.RefreshRemoteVersions()
+					m.ToastInfo("已删除远端版本", fmt.Sprintf("共删除 %d 个版本", deleted))
+					if onDone != nil {
+						onDone()
+					}
 				})
 			}()
 		},

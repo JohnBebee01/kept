@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"sort"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -24,6 +26,21 @@ type mobileRoute struct {
 // - ui.TabBarInset → keeps scrolling content clear of the floating bottom bar
 func mobileShellView(cx *core.Scope, m *AppModel) core.Node {
 	selectedTab := core.NewSignal(cx, 0)
+
+	// On cold start and every return to foreground: check clipboard AND pull-then-push sync (skips push if unchanged).
+	didInitialCheck := false
+	prevLifecycle := core.LifecycleInactive
+	cx.Effect(func() {
+		cur := cx.Env().Lifecycle()
+		if cur == core.LifecycleActive && (!didInitialCheck || prevLifecycle != core.LifecycleActive) {
+			didInitialCheck = true
+			m.checkClipboardOnceIOS(false)
+			if m.Config.Get().IsConfigured() {
+				m.SyncPullThenPush(true)
+			}
+		}
+		prevLifecycle = cur
+	})
 
 	bookmarksNav := base.NewNav(cx, mobileRoute{Kind: "bookmarks", Title: "全部书签"})
 	categoriesNav := base.NewNav(cx, mobileRoute{Kind: "categories", Title: "分类"})
@@ -70,7 +87,7 @@ func mobileShellView(cx *core.Scope, m *AppModel) core.Node {
 				Selected: selectedTab.Get,
 				OnChange: func(i int) {
 					selectedTab.Set(i)
-					if i == 2 {
+					if i == 2 && m.Config.Get().SyncProvider == keptcore.ProviderWebDAV && m.Config.Get().IsConfigured() {
 						m.RefreshRemoteVersions()
 					}
 				},
@@ -78,7 +95,7 @@ func mobileShellView(cx *core.Scope, m *AppModel) core.Node {
 					{
 						Text:       "书签",
 						Icon:       lucide.Bookmark,
-						SystemIcon: "bookmark",
+						SystemIcon: "bookmark.square",
 						TestID:     "tab-bookmarks",
 						Content: func(*core.Scope) core.Node {
 							return bookmarksNav.Stack(core.Style{FlexGrow: 1}, renderPage(bookmarksNav))
@@ -117,15 +134,8 @@ func mobileShellView(cx *core.Scope, m *AppModel) core.Node {
 			mobileBookmarkEditorOverlay(cx, m),
 			mobileMoveOverlay(cx, m),
 			mobileDiffOverlay(cx, m),
-			folderDialog(cx, m),
+			mobileFolderOverlay(cx, m),
 			confirmDangerDialog(cx, m),
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				return ui.Toasts{
-					Toaster:   m.Toaster,
-					Placement: ui.ToastTop,
-					Inset:     core.Insets(cx).Top,
-				}
-			}),
 		},
 	}
 }
@@ -166,9 +176,9 @@ func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]
 			},
 			ClassFunc: func() string {
 				if scopeIdx.Get() == idx {
-					return "flex-1 h-[32px] rounded-[8px] bg-gv-card items-center justify-center"
+					return "flex-1 h-[32px] rounded-full bg-gv-card border border-gv-line-soft items-center justify-center"
 				}
-				return "flex-1 h-[32px] rounded-[8px] items-center justify-center"
+				return "flex-1 h-[32px] rounded-full items-center justify-center"
 			},
 			Children: []core.Node{
 				core.Text{
@@ -191,7 +201,7 @@ func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]
 		Class: "gap-2.5",
 		Children: []core.Node{
 			core.View{
-				Class: "flex-row items-center gap-2 h-[40px] px-3 rounded-[12px] bg-gv-fill",
+				Class: "flex-row items-center gap-2 h-[42px] pl-4 pr-3 rounded-full bg-gv-card border border-gv-line",
 				Children: []core.Node{
 					icon(lucide.Search(), 16, "text-gv-fg3"),
 					core.View{
@@ -214,17 +224,20 @@ func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]
 							},
 						},
 					},
-					core.Show{
-						When: func() bool { return localQuery.Get() != "" },
-						Then: func(*core.Scope) core.Node {
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						if localQuery.Get() != "" {
 							return ui.Button{Icon: lucide.X, Label: "清除搜索", Variant: ui.ButtonGhost, Side: 24, IconSize: 13,
 								OnPress: func() { localQuery.Set("") }}
-						},
-					},
+						}
+						if r.FolderPath != "" && r.FolderPath != "__all__" {
+							return nil
+						}
+						return iosSyncStatusBadge(cx, m.SyncBadgeStatus.Get())
+					}),
 				},
 			},
 			core.View{
-				Class:    "flex-row items-center p-1 rounded-[10px] bg-gv-fill gap-0.5",
+				Class:    "flex-row items-center p-1 rounded-full bg-gv-fill border border-gv-line-soft gap-0.5",
 				Children: []core.Node{segBtn(0, "全部"), segBtn(1, "仅域名"), segBtn(2, "仅 IP")},
 			},
 		},
@@ -254,6 +267,7 @@ func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]
 									if len(entries) == 0 {
 										return iosEmptyState(lucide.Clipboard, "剪贴板收件箱为空", "复制任意 http / https 链接后，可在此快速预览并收藏。", "立即读取剪贴板", m.ReadClipboardNow)
 									}
+									var inboxSwipe base.SwipeActionsGroup
 									var rows []core.Node
 									for _, entry := range entries {
 										e := entry
@@ -261,9 +275,17 @@ func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]
 										if t == "" {
 											t = e.URL
 										}
-										rows = append(rows, core.View{
+										rows = append(rows, iosSwipeRow(cx, &inboxSwipe, true, []iosSwipeAction{
+											{
+												Name:    "删除",
+												Icon:    lucide.Trash,
+												Color:   0xff3b30,
+												Danger:  true,
+												OnPress: func() { m.DismissInboxEntry(e.URL) },
+											},
+										}, core.View{
 											Role:    core.RoleButton,
-											Class:   "flex-row items-center gap-3 px-4 min-h-[58px] py-2.5 active:bg-gv-fill",
+											Class:   "flex-row items-center gap-3 px-4 min-h-[58px] py-2.5 bg-gv-card active:bg-gv-fill",
 											OnPress: func(core.PressEvent) { m.OpenQuickPreview(e.URL, t) },
 											Children: []core.Node{
 												siteBadge(m, "C", e.URL, e.URL, 36, false),
@@ -276,15 +298,26 @@ func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]
 												},
 												icon(lucide.ChevronRight(), 16, "text-gv-fg3"),
 											},
-										})
+										}))
 									}
-									return iosSection(fmt.Sprintf("待处理（%d）", len(entries)), "点击任意链接即可全屏预览并一键收藏。", rows...)
+									return iosSection(fmt.Sprintf("待处理（%d）", len(entries)), "点击预览并收藏，向左滑动可删除。", rows...)
 								}
 								all := m.AllBookmarks.Get()
 								var baseItems []keptcore.BookmarkItem
 								switch r.FolderPath {
 								case "", "__all__":
 									baseItems = append(baseItems, all...)
+								case "__recent__":
+									cutoff := time.Now().Add(-7 * 24 * time.Hour)
+									addedAt := m.Metadata.Get().AddedAt
+									for _, b := range all {
+										if t, ok := addedAt[b.URL]; ok && t.After(cutoff) {
+											baseItems = append(baseItems, b)
+										}
+									}
+									sort.Slice(baseItems, func(i, j int) bool {
+										return addedAt[baseItems[i].URL].After(addedAt[baseItems[j].URL])
+									})
 								default:
 									targetParts := keptcore.SplitFolderPath(r.FolderPath)
 									for _, b := range all {
@@ -323,6 +356,9 @@ func mobileBookmarksPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]
 								}
 
 								if len(items) == 0 {
+									if r.FolderPath == "__recent__" {
+										return iosEmptyState(lucide.Clock, "暂无最近添加", "近 7 天内新增或从其他设备同步来的书签会显示在这里。", "", nil)
+									}
 									if r.FolderPath == "" || r.FolderPath == "__all__" {
 										return iosEmptyState(lucide.Bookmark, "这里还没有书签", "先在「设置 → 同步服务」配置并拉取，或点右上角 + 新建。", "新建书签", m.StartCreate)
 									}
@@ -403,9 +439,9 @@ func toLowerASCII(s string) string {
 
 func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute]) base.NavPage {
 	var scrollRef core.Ref
-	expanded := core.NewSignalFunc(cx, map[string]bool{}, func(_, _ map[string]bool) bool { return false })
+	var folderSwipe base.SwipeActionsGroup
 	toggleExpand := func(path string) {
-		cur := expanded.Get()
+		cur := m.ExpandedFolders.Get()
 		next := make(map[string]bool, len(cur)+1)
 		for k, v := range cur {
 			next[k] = v
@@ -415,7 +451,7 @@ func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute
 		} else {
 			next[path] = true
 		}
-		expanded.Set(next)
+		m.ExpandedFolders.Set(next)
 	}
 	hasSubfolders := func(n keptcore.SyncNode) bool {
 		for _, ch := range n.Children {
@@ -467,12 +503,32 @@ func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute
 				}
 			}
 
-			*out = append(*out, core.View{
-				Class: "flex-row items-center",
+			*out = append(*out, iosSwipeRow(cx, &folderSwipe, false, []iosSwipeAction{
+				{
+					Name:    "新建子文件夹",
+					Icon:    lucide.FolderPlus,
+					Color:   0x636366,
+					OnPress: func() { m.FolderModal.Set(FolderModalState{Open: true, ParentPath: pathCopy}) },
+				},
+				{
+					Name:    "重命名",
+					Icon:    lucide.Pencil,
+					Color:   0x0a84ff,
+					OnPress: func() { m.FolderModal.Set(FolderModalState{Open: true, RenamePath: pathCopy, Draft: titleCopy}) },
+				},
+				{
+					Name:    "删除",
+					Icon:    lucide.Trash,
+					Color:   0xff3b30,
+					Danger:  true,
+					OnPress: func() { m.DeleteFolder(pathCopy) },
+				},
+			}, core.View{
+				Class: "flex-row items-center bg-gv-card active:bg-gv-fill",
 				Children: []core.Node{
 					core.View{
 						Role:  core.RoleButton,
-						Class: "flex-1 flex-row items-center gap-2.5 min-h-[50px] py-2 active:bg-gv-fill",
+						Class: "flex-1 flex-row items-center gap-2.5 min-h-[50px] py-2",
 						Style: core.Style{Padding: core.Edges{Left: indent, Right: 4}},
 						OnPress: func(core.PressEvent) {
 							nav.Push(mobileRoute{Kind: "folder", Title: titleCopy, FolderPath: pathCopy})
@@ -485,7 +541,7 @@ func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute
 					},
 					trailingSlot,
 				},
-			})
+			}))
 
 			if expandable && isOpen {
 				buildFolderRows(cx, node.Children, fullPath, depth+1, exp, cfg, out)
@@ -516,25 +572,28 @@ func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute
 		Children: []core.Node{
 			iosScrollPage(cx, &scrollRef,
 				iosSection("分类", "",
-					catRow("全部书签", lucide.LayoutGrid, 0x2f6fe4, m.VisibleCount, func() {
+					catRow("全部书签", lucide.Bookmark, 0x007aff, m.VisibleCount, func() {
 						nav.Push(mobileRoute{Kind: "folder", Title: "全部书签", FolderPath: "__all__"})
 					}),
-					catRow("剪贴板收件箱", lucide.Inbox, 0x14a38b, func() int { return len(m.InboxEntries()) }, func() {
+					catRow("最近添加", lucide.Clock, 0x34c759, m.RecentCount, func() {
+						nav.Push(mobileRoute{Kind: "folder", Title: "最近添加", FolderPath: "__recent__"})
+					}),
+					catRow("剪贴板收件箱", lucide.Inbox, 0x009fb7, func() int { return len(m.InboxEntries()) }, func() {
 						nav.Push(mobileRoute{Kind: "folder", Title: "剪贴板收件箱", FolderPath: "__inbox__"})
 					}),
-					catRow("重复与整理", lucide.Copy, 0xf08a0a, func() int {
+					catRow("重复与整理", lucide.ShieldCheck, 0xff9500, func() int {
 						nodes := m.Nodes.Get()
 						return len(keptcore.BuildDuplicateGroups(nodes)) + len(keptcore.FindTrackingBookmarks(nodes)) + len(keptcore.FindEmptyFolders(nodes))
 					}, func() {
 						nav.Push(mobileRoute{Kind: "cleanup", Title: "重复与整理"})
 					}),
-					catRow("同步日志", lucide.FileText, 0x5c708a, func() int { return len(m.Metadata.Get().SyncLogs) }, func() {
+					catRow("同步日志", lucide.ScrollText, 0x636366, func() int { return len(m.Metadata.Get().SyncLogs) }, func() {
 						nav.Push(mobileRoute{Kind: "logs", Title: "同步日志"})
 					}),
 				),
 				core.Dynamic(func(cx *core.Scope) core.Node {
 					nodes := m.Nodes.Get()
-					exp := expanded.Get()
+					exp := m.ExpandedFolders.Get()
 					cfg := m.Config.Get()
 					var rows []core.Node
 					buildFolderRows(cx, nodes, "", 0, exp, cfg, &rows)
@@ -545,11 +604,21 @@ func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute
 							}},
 						)
 					}
-					return iosSection("文件夹", "点击名称查看书签，点击右侧箭头展开/收起子文件夹。", rows...)
+					return iosSection("文件夹", "点名称查看，点右侧圆钮展开，左滑可新建子目录、重命名或删除。", rows...)
 				}),
 			),
 		},
-	}, ui.NavHeader{Title: "分类", Scroll: &scrollRef})
+	}, ui.NavHeader{
+		Title:  "分类",
+		Scroll: &scrollRef,
+		Trailing: []core.Node{
+			ui.Button{Icon: lucide.FolderPlus, Label: "新建文件夹", Variant: ui.ButtonGhost, Side: 32, IconSize: 19,
+				OnPress: func() { m.FolderModal.Set(FolderModalState{Open: true}) }},
+		},
+		Symbols: func() []core.HeaderSymbol {
+			return []core.HeaderSymbol{{Name: "folder.badge.plus", Label: "新建文件夹"}}
+		},
+	})
 }
 
 func mobileDetailPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute], bookmarkID string) base.NavPage {
