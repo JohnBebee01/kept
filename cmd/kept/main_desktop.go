@@ -54,6 +54,7 @@ func newDesktopShell(app *core.Scope) *DesktopShell {
 	}
 	model.OnOpenWindow = shell.OpenMainWindow
 	model.OnToggleTray = shell.SetTrayVisible
+	desktop.OnReopen(app, shell.OpenMainWindow)
 
 	shell.OpenMainWindow()
 	if model.Metadata.Get().ShowTrayIcon {
