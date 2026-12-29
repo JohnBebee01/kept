@@ -1329,16 +1329,6 @@ func mobileSettingsSyncPage(cx *core.Scope, m *AppModel) base.NavPage {
 	}, ui.NavHeader{
 		Title:  "同步服务",
 		Scroll: &scrollRef,
-		Trailing: []core.Node{
-			ui.Button{Icon: lucide.Check, Label: "保存配置", Variant: ui.ButtonGhost, Side: 32, IconSize: 18,
-				OnPress: func() {
-					m.PersistConfig()
-					m.ToastSuccess("配置已保存", "")
-				}},
-		},
-		Symbols: func() []core.HeaderSymbol {
-			return []core.HeaderSymbol{{Name: "checkmark", Label: "保存配置"}}
-		},
 	})
 }
 
