@@ -354,7 +354,7 @@ func sidebarView(cx *core.Scope, m *AppModel) core.Node {
 
 					sectionLabel("管理"),
 					sidebarRow("版本历史", lucide.ArchiveRestore, 0xaf52de, func() int {
-						return len(m.RemoteVersions.Get()) + len(m.Metadata.Get().LocalSnapshots)
+						return len(m.RemoteVersions.Get())
 					}, func() bool { return m.Route.Get() == RouteVersions }, func() {
 						m.Route.Set(RouteVersions)
 						m.RefreshRemoteVersions()

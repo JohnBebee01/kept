@@ -2145,7 +2145,7 @@ func mobileLogsPage(cx *core.Scope, m *AppModel) base.NavPage {
 		Children: []core.Node{
 			iosScrollPage(cx, &scrollRef,
 				core.Dynamic(func(cx *core.Scope) core.Node {
-					logs := m.Metadata.Get().SyncLogs
+					logs := m.VisibleSyncLogs()
 					var rows []core.Node
 					if len(logs) == 0 {
 						return iosEmptyState(lucide.FileText, "暂无同步记录", "每次拉取或推送完成后，结果会自动记录在这里。", "", nil)

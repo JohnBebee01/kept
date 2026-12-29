@@ -587,7 +587,7 @@ func mobileCategoriesPage(cx *core.Scope, m *AppModel, nav *base.Nav[mobileRoute
 					}, func() {
 						nav.Push(mobileRoute{Kind: "cleanup", Title: "重复与整理"})
 					}),
-					catRow("同步日志", lucide.ScrollText, 0x636366, func() int { return len(m.Metadata.Get().SyncLogs) }, func() {
+					catRow("同步日志", lucide.ScrollText, 0x636366, func() int { return len(m.VisibleSyncLogs()) }, func() {
 						nav.Push(mobileRoute{Kind: "logs", Title: "同步日志"})
 					}),
 				),
