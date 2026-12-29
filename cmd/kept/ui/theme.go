@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"hash/fnv"
 	"strings"
 
@@ -9,7 +10,7 @@ import (
 )
 
 const (
-	titleBarHeight      core.Points = 52
+	titleBarHeight      core.Points = 48
 	DefaultSidebarWidth float32     = 232
 	DefaultListWidth    float32     = 308
 )
@@ -122,7 +123,18 @@ func iconColor(svg *core.SVG, size core.Points, c core.Color) core.Node {
 
 var bookmarkMark = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M6.5 4.2A2.2 2.2 0 0 1 8.7 2h6.6a2.2 2.2 0 0 1 2.2 2.2v17.1a.5.5 0 0 1-.78.41L12 18.2l-4.72 3.51a.5.5 0 0 1-.78-.41z"/></svg>`))
 
+// AppIconPNG holds the embedded real app icon bytes injected by main_desktop.go.
+var AppIconPNG []byte
+
 func brandEmblem(size core.Points) core.Node {
+	if len(AppIconPNG) > 0 {
+		return core.Image{
+			Source:     core.ImageSource{Data: AppIconPNG},
+			ResizeMode: core.Contain,
+			Still:      true,
+			Style:      core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+		}
+	}
 	return core.View{
 		Style: core.Style{
 			Width: core.Pt(size), Height: core.Pt(size),
@@ -317,6 +329,57 @@ func sectionBlock(title string, body core.Node) core.Node {
 			body,
 		},
 	}
+}
+
+// countStepper renders a native iOS UIStepper-style layout: "N 条  [ − | + ]".
+func countStepper(cx *core.Scope, value func() int, minVal, maxVal int, onChange func(int)) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		v := value()
+		canDec := v > minVal
+		canInc := v < maxVal
+		btnCls := "w-[44px] h-[30px] items-center justify-center active:bg-gv-fill-strong"
+		decTxt := "text-[18px] leading-[18px] font-regular text-gv-fg"
+		incTxt := decTxt
+		if !canDec {
+			decTxt = "text-[18px] leading-[18px] font-regular text-gv-fg3"
+		}
+		if !canInc {
+			incTxt = "text-[18px] leading-[18px] font-regular text-gv-fg3"
+		}
+		return core.View{
+			Class: "flex-row items-center gap-3",
+			Children: []core.Node{
+				core.Text{Class: "text-[14.5px] text-gv-fg2 tabular-nums", Content: fmt.Sprintf("%d 条", v)},
+				core.View{
+					Class: "flex-row items-center bg-gv-fill rounded-[8px] overflow-hidden",
+					Style: core.Style{BorderCurve: core.BorderCurveContinuous, Height: core.Pt(30)},
+					Children: []core.Node{
+						core.View{
+							Role:  core.RoleButton,
+							Class: btnCls,
+							OnPress: func(core.PressEvent) {
+								if canDec {
+									onChange(v - 1)
+								}
+							},
+							Children: []core.Node{core.Text{Class: decTxt, Content: "−"}},
+						},
+						core.View{Class: "w-px h-[18px] bg-gv-line"},
+						core.View{
+							Role:  core.RoleButton,
+							Class: btnCls,
+							OnPress: func(core.PressEvent) {
+								if canInc {
+									onChange(v + 1)
+								}
+							},
+							Children: []core.Node{core.Text{Class: incTxt, Content: "+"}},
+						},
+					},
+				},
+			},
+		}
+	})
 }
 
 func settingsRow(title, detail string, control core.Node) core.Node {

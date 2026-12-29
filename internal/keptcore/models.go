@@ -397,6 +397,9 @@ type LocalMetadata struct {
 	GlobalHotkeyEnabled         bool                 `json:"globalHotkeyEnabled"`
 	GlobalShortcut              string               `json:"globalShortcut"`
 	ShowTrayIcon                bool                 `json:"showTrayIcon"`
+	DockMode                    string               `json:"dockMode,omitempty"` // "dock" (default) | "tray"
+	MaxLocalSnapshots           int                  `json:"maxLocalSnapshots,omitempty"`
+	MaxRemoteVersions           int                  `json:"maxRemoteVersions,omitempty"`
 	RecentFolders               []string             `json:"recentFolders"`
 	SidebarWidth                float32              `json:"sidebarWidth"`
 	ListWidth                   float32              `json:"listWidth"`
@@ -420,8 +423,24 @@ func DefaultMetadata() LocalMetadata {
 		GlobalHotkeyEnabled:         true,
 		GlobalShortcut:              "mod+shift+b",
 		ShowTrayIcon:                true,
+		MaxLocalSnapshots:           8,
+		MaxRemoteVersions:           10,
 		RecentFolders:               []string{},
 		SidebarWidth:                232,
 		ListWidth:                   308,
 	}
+}
+
+func (m LocalMetadata) LocalSnapshotLimit() int {
+	if m.MaxLocalSnapshots > 0 {
+		return m.MaxLocalSnapshots
+	}
+	return 8
+}
+
+func (m LocalMetadata) RemoteVersionLimit() int {
+	if m.MaxRemoteVersions > 0 {
+		return m.MaxRemoteVersions
+	}
+	return 10
 }

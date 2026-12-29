@@ -1036,7 +1036,7 @@ func syncLogView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node 
 						sf := m.LogStatusFilter.Get()
 						pf := m.LogProviderFilter.Get()
 						var filtered []keptcore.SyncLogEntry
-						for _, l := range m.Metadata.Get().SyncLogs {
+						for _, l := range m.VisibleSyncLogs() {
 							if sf == "ok" && l.Status != "ok" {
 								continue
 							}
@@ -1254,6 +1254,12 @@ func settingsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node
 							Checked:  func() bool { return m.Metadata.Get().ShowFavicons },
 							OnChange: m.SetShowFavicons,
 						}),
+						settingsRow("本地安全快照上限", "超过上限自动删除最旧的本地快照（默认 8 条）",
+							countStepper(cx, func() int { return m.Metadata.Get().LocalSnapshotLimit() }, 1, 50, m.SetMaxLocalSnapshots),
+						),
+						settingsRow("远端版本历史上限", "WebDAV 超过上限自动删除远端旧版本文件（默认 10 条）",
+							countStepper(cx, func() int { return m.Metadata.Get().RemoteVersionLimit() }, 1, 50, m.SetMaxRemoteVersions),
+						),
 						settingsRow("清除图标缓存", "重新拉取所有站点的最新 favicon", ui.Button{
 							Text: "清除缓存", Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
 							OnPress: func() {
@@ -1282,18 +1288,21 @@ func settingsView(cx *core.Scope, m *AppModel, scrollRef ...*core.Ref) core.Node
 						core.Show{
 							When: func() bool { return cx.Env().OS() != core.OSIOS },
 							Then: func(*core.Scope) core.Node {
-								return settingsRow("显示菜单栏图标", "关闭窗口后仍可从顶部菜单栏快速收藏", ui.Switch{
-									Checked: func() bool { return m.Metadata.Get().ShowTrayIcon },
-									OnChange: func(on bool) {
-										m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
-											p.ShowTrayIcon = on
-											return p
-										})
-										if m.OnToggleTray != nil {
-											m.OnToggleTray(on)
-										}
+								return settingsRow(
+									"应用图标显示位置",
+									"二选一：仅程序坞（Dock）或仅顶部菜单栏图标（低打扰剪贴板收件）",
+									ui.Select[string]{
+										Style: core.Style{Width: core.Pt(196)},
+										Options: []ui.Option[string]{
+											{Value: "dock", Label: "仅程序坞图标 (Dock)"},
+											{Value: "tray", Label: "仅菜单栏图标 (状态栏)"},
+										},
+										Value: m.EffectiveDockMode,
+										OnChange: func(mode string) {
+											m.SetDockMode(mode)
+										},
 									},
-								})
+								)
 							},
 						},
 					)),

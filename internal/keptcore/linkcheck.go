@@ -298,7 +298,7 @@ func checkOneURL(ctx context.Context, client *http.Client, item BookmarkItem, op
 		}
 		return LinkCheckResult{
 			Item:       item,
-			Status:     LinkBroken,
+			Status:     classifyNetErrorStatus(err),
 			Reason:     friendlyNetError(err),
 			DurationMS: elapsed,
 		}
@@ -339,12 +339,23 @@ func checkOneDomain(
 	}
 
 	code, _, err := probeWithFallback(ctx, client, probeURL)
-	// If HTTPS root failed on a domain, try HTTP root as a fallback before marking it dead.
+	// If HTTPS root failed on a domain, try HTTP root as a fallback before giving up.
 	if err != nil && scheme == "https" && ctx.Err() == nil {
 		altURL := "http://" + hostWithPort + "/"
 		if altCode, _, altErr := probeWithFallback(ctx, client, altURL); altErr == nil {
 			code, err = altCode, nil
 			probeURL = altURL
+		}
+	}
+	// Many API/docs subdomains return 404/403/5xx on "/" while actual bookmarked paths work.
+	if len(items) > 0 && ctx.Err() == nil && (err != nil || code == 404 || code == 410 || code >= 400) {
+		if sampleURL, ok := NormalizeHTTPURL(items[0].URL); ok && sampleURL != probeURL {
+			if sCode, _, sErr := probeWithFallback(ctx, client, sampleURL); sErr == nil {
+				if err != nil || (sCode >= 200 && sCode < 400) || (code == 404 || code == 410) {
+					code, err = sCode, nil
+					probeURL = sampleURL
+				}
+			}
 		}
 	}
 
@@ -356,7 +367,7 @@ func checkOneDomain(
 		return DomainCheckResult{
 			Domain:     domain,
 			ProbeURL:   probeURL,
-			Status:     LinkBroken,
+			Status:     classifyNetErrorStatus(err),
 			Reason:     friendlyNetError(err),
 			DurationMS: elapsed,
 			Items:      items,
@@ -375,15 +386,37 @@ func checkOneDomain(
 	}
 }
 
+func isRetryableProbeFailure(code int, err error) bool {
+	if code == 502 || code == 503 || code == 504 {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "EOF") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "TLS handshake timeout")
+}
+
 func probeWithFallback(ctx context.Context, client *http.Client, target string) (int, string, error) {
-	code, finalURL, err := doProbe(ctx, client, http.MethodHead, target)
-	if err != nil || code == 400 || code == 403 || code == 405 || code == 501 {
-		if ctx.Err() != nil {
+	// Prefer GET (reading only 1KB) over HEAD: many WAFs/CDNs reject HEAD with 403/405.
+	code, finalURL, err := doProbe(ctx, client, http.MethodGet, target)
+	if isRetryableProbeFailure(code, err) && ctx.Err() == nil {
+		select {
+		case <-time.After(350 * time.Millisecond):
+			code, finalURL, err = doProbe(ctx, client, http.MethodGet, target)
+		case <-ctx.Done():
 			return code, finalURL, ctx.Err()
 		}
-		gCode, gFinal, gErr := doProbe(ctx, client, http.MethodGet, target)
-		if gErr == nil || err == nil {
-			return gCode, gFinal, gErr
+	}
+	if (err != nil || code == 405) && ctx.Err() == nil {
+		if hCode, hFinal, hErr := doProbe(ctx, client, http.MethodHead, target); hErr == nil {
+			return hCode, hFinal, nil
 		}
 	}
 	return code, finalURL, err
@@ -395,10 +428,8 @@ func doProbe(ctx context.Context, client *http.Client, method, target string) (i
 		return 0, "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
-	if method == http.MethodGet {
-		req.Header.Set("Range", "bytes=0-1023")
-	}
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, "", err
@@ -422,19 +453,33 @@ func classifyHTTPStatus(code int) (LinkHealthStatus, string) {
 		return LinkWarn, "拒绝访问/反爬 (403)"
 	case code == 429:
 		return LinkWarn, "请求频率受限 (429)"
-	case code == 503:
-		return LinkWarn, "服务暂不可用 (503)"
+	case code == 451:
+		return LinkWarn, "受限访问 (451)"
+	case code == 999:
+		return LinkWarn, "站点反爬拦截 (999)"
 	case code == 404:
 		return LinkBroken, "页面不存在 (404)"
 	case code == 410:
 		return LinkBroken, "页面已永久删除 (410)"
-	case code == 451:
-		return LinkWarn, "受限访问 (451)"
+	case code == 502, code == 503, code == 504:
+		return LinkWarn, fmt.Sprintf("服务临时不可用 (%d)", code)
+	case code >= 520 && code <= 526:
+		return LinkWarn, fmt.Sprintf("Cloudflare/源站拦截 (%d)", code)
 	case code >= 500:
-		return LinkBroken, fmt.Sprintf("服务端错误 (%d)", code)
+		return LinkWarn, fmt.Sprintf("服务端异常 (%d)", code)
 	default:
 		return LinkWarn, fmt.Sprintf("HTTP %d", code)
 	}
+}
+
+func classifyNetErrorStatus(err error) LinkHealthStatus {
+	msg := err.Error()
+	if strings.Contains(msg, "no such host") {
+		return LinkBroken
+	}
+	// Timeouts, resets, EOF, and TLS certificate errors may be transient,
+	// intranet, or proxy-related — keep as warning to prevent accidental deletion.
+	return LinkWarn
 }
 
 func friendlyNetError(err error) string {

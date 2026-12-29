@@ -204,6 +204,13 @@ type PushResult struct {
 }
 
 func (c *WebDAVClient) PushBookmarks(ctx context.Context, cfg SyncConfig, nodes []SyncNode, force bool) (PushResult, error) {
+	return c.PushBookmarksWithLimit(ctx, cfg, nodes, force, 10)
+}
+
+func (c *WebDAVClient) PushBookmarksWithLimit(ctx context.Context, cfg SyncConfig, nodes []SyncNode, force bool, maxVersions int) (PushResult, error) {
+	if maxVersions <= 0 {
+		maxVersions = 10
+	}
 	if err := c.EnsureDirectories(ctx, cfg, WebDAVBookmarksPath); err != nil {
 		return PushResult{}, err
 	}
@@ -245,7 +252,7 @@ func (c *WebDAVClient) PushBookmarks(ctx context.Context, cfg SyncConfig, nodes 
 	}
 
 	count := CountBookmarks(nodes)
-	entry, err := c.saveVersionSnapshot(ctx, cfg, compressed, count)
+	entry, err := c.saveVersionSnapshot(ctx, cfg, compressed, count, maxVersions)
 	if err != nil {
 		return PushResult{}, err
 	}
@@ -367,7 +374,33 @@ func (c *WebDAVClient) DeleteVersions(ctx context.Context, cfg SyncConfig, fileN
 	return len(removed), firstErr
 }
 
-func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, content string, count int) (WebDavVersionEntry, error) {
+func (c *WebDAVClient) PruneVersions(ctx context.Context, cfg SyncConfig, keep int) (int, error) {
+	if keep <= 0 {
+		keep = 10
+	}
+	entries, err := c.ListVersions(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	if len(entries) <= keep {
+		return 0, nil
+	}
+	excess := make([]string, 0, len(entries)-keep)
+	for _, e := range entries[keep:] {
+		if e.File != "" {
+			excess = append(excess, e.File)
+		}
+	}
+	if len(excess) == 0 {
+		return 0, nil
+	}
+	return c.DeleteVersions(ctx, cfg, excess)
+}
+
+func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, content string, count, maxVersions int) (WebDavVersionEntry, error) {
+	if maxVersions <= 0 {
+		maxVersions = 10
+	}
 	entries, etag, err := c.listVersionsWithETag(ctx, cfg)
 	if err != nil {
 		return WebDavVersionEntry{}, err
@@ -398,6 +431,7 @@ func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, 
 		Count:     count,
 		Seq:       nextSeq,
 	}
+	var excess []string
 	for attempt := 0; attempt < 5; attempt++ {
 		if attempt > 0 {
 			entries, etag, err = c.listVersionsWithETag(ctx, cfg)
@@ -412,8 +446,14 @@ func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, 
 				dedup = append(dedup, e)
 			}
 		}
-		if len(dedup) > 50 {
-			dedup = dedup[:50]
+		excess = nil
+		if len(dedup) > maxVersions {
+			for _, old := range dedup[maxVersions:] {
+				if old.File != "" {
+					excess = append(excess, old.File)
+				}
+			}
+			dedup = dedup[:maxVersions]
 		}
 		ifNoneMatch := ""
 		if etag == "" {
@@ -426,7 +466,18 @@ func (c *WebDAVClient) saveVersionSnapshot(ctx context.Context, cfg SyncConfig, 
 		if err != nil {
 			return WebDavVersionEntry{}, err
 		}
-		return entry, nil
+		break
+	}
+	// Delete pruned remote version files so WebDAV storage stays clean.
+	for _, f := range excess {
+		if delTarget, bErr := c.buildURL(cfg, WebDAVVersionFilePath(f)); bErr == nil {
+			if req, rErr := http.NewRequestWithContext(ctx, http.MethodDelete, delTarget, nil); rErr == nil {
+				applyBasicAuth(req, cfg)
+				if resp, dErr := c.httpClient().Do(req); dErr == nil {
+					_ = resp.Body.Close()
+				}
+			}
+		}
 	}
 	return entry, nil
 }

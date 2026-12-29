@@ -1308,6 +1308,22 @@ func mobileSettingsSyncPage(cx *core.Scope, m *AppModel) base.NavPage {
 						}),
 					)
 				}),
+				iosSection("历史与快照保留", "超过上限后自动删除最旧记录；WebDAV 模式会同步删除远端多余版本文件。",
+					core.View{
+						Class: "flex-row items-center justify-between px-4 min-h-[48px] bg-gv-card",
+						Children: []core.Node{
+							core.Text{Class: "text-[16px] text-gv-fg", Content: "本地安全快照上限"},
+							countStepper(cx, func() int { return m.Metadata.Get().LocalSnapshotLimit() }, 1, 50, m.SetMaxLocalSnapshots),
+						},
+					},
+					core.View{
+						Class: "flex-row items-center justify-between px-4 min-h-[48px] bg-gv-card",
+						Children: []core.Node{
+							core.Text{Class: "text-[16px] text-gv-fg", Content: "远端版本历史上限"},
+							countStepper(cx, func() int { return m.Metadata.Get().RemoteVersionLimit() }, 1, 50, m.SetMaxRemoteVersions),
+						},
+					},
+				),
 			),
 		},
 	}, ui.NavHeader{

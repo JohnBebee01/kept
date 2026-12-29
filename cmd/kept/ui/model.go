@@ -194,8 +194,10 @@ type AppModel struct {
 	WindowScope   *core.Scope
 	HotKeyScope   *core.Scope
 	HotKeyHandle  *core.Signal[*core.HotKey]
-	OnOpenWindow  func()
-	OnToggleTray  func(bool)
+	OnOpenWindow       func()
+	OnToggleTray       func(bool)
+	OnApplyDockMode    func(string)
+	OnTrayStateChanged func()
 }
 
 func neverEqual[T any](_, _ T) bool { return false }
@@ -204,6 +206,10 @@ func NewAppModel(app *core.Scope, dataDir string) *AppModel {
 	store := keptcore.NewStore(dataDir)
 	cfg, _ := store.LoadConfig()
 	meta, _ := store.LoadMetadata()
+	if limit := meta.LocalSnapshotLimit(); len(meta.LocalSnapshots) > limit {
+		meta.LocalSnapshots = meta.LocalSnapshots[:limit]
+		_ = store.SaveMetadata(meta)
+	}
 	nodes, _ := store.LoadBookmarks()
 
 	m := &AppModel{
@@ -1209,9 +1215,17 @@ func (m *AppModel) handleDetectedClipboardURL(rawURL string, force bool) {
 	})
 	m.BannerEntry.Set(&entry)
 	if m.Scope.Env().OS() != core.OSIOS {
-		m.ToastUndo("检测到剪贴板新链接", entry.Title, "预览并收藏", func() {
-			m.OpenQuickPreview(entry.URL, entry.Title)
-		})
+		if m.EffectiveDockMode() == "tray" {
+			// Low-interruption menu-bar-only UX: no popup, no toast, no focus steal.
+			// Just update the tray dot badge and hover tooltip.
+			if m.OnTrayStateChanged != nil {
+				m.OnTrayStateChanged()
+			}
+		} else {
+			m.ToastUndo("检测到剪贴板新链接", entry.Title, "预览并收藏", func() {
+				m.OpenQuickPreview(entry.URL, entry.Title)
+			})
+		}
 	}
 
 	if meta.AutoFetchTitle {
@@ -1234,9 +1248,56 @@ func (m *AppModel) handleDetectedClipboardURL(rawURL string, force bool) {
 					cp.Title = title
 					m.BannerEntry.Set(&cp)
 				}
+				if m.OnTrayStateChanged != nil {
+					m.OnTrayStateChanged()
+				}
 			})
 		}(rawURL)
 	}
+}
+
+func (m *AppModel) EffectiveDockMode() string {
+	if m.Metadata.Get().DockMode == "tray" {
+		return "tray"
+	}
+	return "dock"
+}
+
+func (m *AppModel) SetDockMode(mode string) {
+	if mode != "tray" {
+		mode = "dock"
+	}
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		p.DockMode = mode
+		p.ShowTrayIcon = mode == "tray"
+		return p
+	})
+	if m.OnApplyDockMode != nil {
+		m.OnApplyDockMode(mode)
+	}
+}
+
+func (m *AppModel) ClearClipboardBanner() {
+	m.BannerEntry.Set(nil)
+	if m.OnTrayStateChanged != nil {
+		m.OnTrayStateChanged()
+	}
+}
+
+func (m *AppModel) QuickSaveClipboardEntry(entry keptcore.ClipboardEntry) {
+	folder := keptcore.DefaultFolderPath(m.Nodes.Get())
+	title := strings.TrimSpace(entry.Title)
+	if title == "" {
+		title = keptcore.FallbackTitle(entry.URL)
+	}
+	nodes := keptcore.CloneNodes(m.Nodes.Get())
+	keptcore.AddBookmark(&nodes, folder, title, entry.URL)
+	m.Nodes.Set(nodes)
+	m.PersistNodes()
+	m.RebuildIndex()
+	m.DismissInboxEntry(entry.URL)
+	m.ClearClipboardBanner()
+	m.scheduleAutoPush()
 }
 
 func (m *AppModel) DismissInboxEntry(rawURL string) {
@@ -1251,6 +1312,9 @@ func (m *AppModel) DismissInboxEntry(rawURL string) {
 	})
 	if b := m.BannerEntry.Get(); b != nil && keptcore.CanonicalURLKey(b.URL) == key {
 		m.BannerEntry.Set(nil)
+	}
+	if m.OnTrayStateChanged != nil {
+		m.OnTrayStateChanged()
 	}
 }
 
@@ -1974,7 +2038,7 @@ func (m *AppModel) SyncPullThenPush(silent bool) {
 		if changedVsRemote {
 			if cfg.SyncProvider == keptcore.ProviderWebDAV {
 				var res keptcore.PushResult
-				res, err = m.WebDAV.PushBookmarks(ctx, cfg, merged, false)
+				res, err = m.WebDAV.PushBookmarksWithLimit(ctx, cfg, merged, false, metaSnap.RemoteVersionLimit())
 				if err == nil {
 					if res.Skipped {
 						summary = "内容无变更，已跳过上传"
@@ -2026,7 +2090,9 @@ func (m *AppModel) SyncPullThenPush(silent bool) {
 				}
 				return p
 			})
-			m.appendLog(cfg.SyncProvider, "sync", "ok", summary)
+			if pushed || changedVsLocal {
+				m.appendLog(cfg.SyncProvider, "sync", "ok", summary)
+			}
 			m.SyncState.Set(SyncIdle)
 			m.SyncLabel.Set("")
 			m.PullOpStatus.Set("ok")
@@ -2190,7 +2256,9 @@ func (m *AppModel) PullRemote(overwrite, silent bool) {
 			if overwrite {
 				mode = "pull-overwrite"
 			}
-			m.appendLog(cfg.SyncProvider, mode, "ok", summary)
+			if changed {
+				m.appendLog(cfg.SyncProvider, mode, "ok", summary)
+			}
 			m.SyncState.Set(SyncIdle)
 			m.SyncLabel.Set("")
 			m.PullOpStatus.Set("ok")
@@ -2217,6 +2285,7 @@ func (m *AppModel) PushRemote(force bool) {
 	delFolders := metaSnap.DeletedFolders
 	m.SyncState.Set(SyncBusy)
 	m.SyncLabel.Set("正在推送…")
+	maxRemote := metaSnap.RemoteVersionLimit()
 	m.PushOpStatus.Set("busy")
 	go func() {
 		ctx := context.Background()
@@ -2236,7 +2305,7 @@ func (m *AppModel) PushRemote(force bool) {
 		}
 		if cfg.SyncProvider == keptcore.ProviderWebDAV {
 			var res keptcore.PushResult
-			res, err = m.WebDAV.PushBookmarks(ctx, cfg, nodes, force)
+			res, err = m.WebDAV.PushBookmarksWithLimit(ctx, cfg, nodes, force, maxRemote)
 			if err == nil {
 				if res.Skipped {
 					summary = "内容无变更，已跳过上传"
@@ -2273,7 +2342,9 @@ func (m *AppModel) PushRemote(force bool) {
 				}
 				return p
 			})
-			m.appendLog(cfg.SyncProvider, "push", "ok", summary)
+			if !strings.Contains(summary, "已跳过") && !strings.Contains(summary, "无变更") {
+				m.appendLog(cfg.SyncProvider, "push", "ok", summary)
+			}
 			m.SyncState.Set(SyncIdle)
 			m.SyncLabel.Set("")
 			m.PushOpStatus.Set("ok")
@@ -2360,14 +2431,63 @@ func (m *AppModel) CreateLocalSnapshot(label string, silent bool) {
 			return p
 		}
 		p.LocalSnapshots = append([]keptcore.LocalSnapshot{snap}, p.LocalSnapshots...)
-		if len(p.LocalSnapshots) > 30 {
-			p.LocalSnapshots = p.LocalSnapshots[:30]
+		limit := p.LocalSnapshotLimit()
+		if len(p.LocalSnapshots) > limit {
+			p.LocalSnapshots = p.LocalSnapshots[:limit]
 		}
 		return p
 	})
 	if !silent {
 		m.ToastSuccess("已创建本地快照", label)
 	}
+}
+
+func (m *AppModel) SetMaxLocalSnapshots(n int) {
+	if n < 1 {
+		n = 1
+	}
+	if n > 100 {
+		n = 100
+	}
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		p.MaxLocalSnapshots = n
+		if len(p.LocalSnapshots) > n {
+			p.LocalSnapshots = p.LocalSnapshots[:n]
+		}
+		return p
+	})
+}
+
+func (m *AppModel) SetMaxRemoteVersions(n int) {
+	if n < 1 {
+		n = 1
+	}
+	if n > 100 {
+		n = 100
+	}
+	m.UpdateMetadata(func(p keptcore.LocalMetadata) keptcore.LocalMetadata {
+		p.MaxRemoteVersions = n
+		return p
+	})
+	cfg := m.Config.Get()
+	if cfg.SyncProvider != keptcore.ProviderWebDAV || !cfg.IsConfigured() {
+		return
+	}
+	m.VersionsBusy.Set(true)
+	go func() {
+		deleted, err := m.WebDAV.PruneVersions(context.Background(), cfg, n)
+		m.Scope.Post(func() {
+			m.VersionsBusy.Set(false)
+			if err != nil {
+				m.ToastError("清理多余远端版本失败", err.Error())
+				return
+			}
+			m.RefreshRemoteVersions()
+			if deleted > 0 {
+				m.ToastInfo("已清理多余远端版本", fmt.Sprintf("删除了 %d 个旧版本", deleted))
+			}
+		})
+	}()
 }
 
 func (m *AppModel) RestoreLocalSnapshot(snap keptcore.LocalSnapshot) {
@@ -2470,7 +2590,15 @@ func (m *AppModel) RefreshRemoteVersions() {
 				m.ToastError("读取版本列表失败", err.Error())
 				return
 			}
-			m.RemoteVersions.Set(list)
+			limit := m.Metadata.Get().RemoteVersionLimit()
+			if len(list) > limit {
+				m.RemoteVersions.Set(list[:limit])
+				go func(cfg keptcore.SyncConfig, keep int) {
+					_, _ = m.WebDAV.PruneVersions(context.Background(), cfg, keep)
+				}(cfg, limit)
+			} else {
+				m.RemoteVersions.Set(list)
+			}
 			m.flashStatus(m.VersionsOpStatus, "ok")
 		})
 	}()
@@ -2598,6 +2726,18 @@ func (m *AppModel) DeleteRemoteVersions(files []string, onDone func()) {
 			}()
 		},
 	)
+}
+
+func (m *AppModel) VisibleSyncLogs() []keptcore.SyncLogEntry {
+	all := m.Metadata.Get().SyncLogs
+	out := make([]keptcore.SyncLogEntry, 0, len(all))
+	for _, l := range all {
+		if l.Status == "ok" && (strings.Contains(l.Summary, "已是最新") || strings.Contains(l.Summary, "无变更") || strings.Contains(l.Summary, "已跳过")) {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
 }
 
 func (m *AppModel) appendLog(provider keptcore.SyncProvider, mode, status, summary string) {

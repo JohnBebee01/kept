@@ -439,6 +439,49 @@ func TestComputeContentHashIgnoresIDsAndOrder(t *testing.T) {
 	}
 }
 
+func TestCheckDomainsFallbackToSampleURLAndClassify(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/docs/intro" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	items := []BookmarkItem{
+		{ID: "1", Title: "Docs", URL: srv.URL + "/docs/intro"},
+	}
+	res := CheckDomains(context.Background(), items, LinkCheckOptions{
+		SkipIPAddresses: false,
+		Timeout:         3 * time.Second,
+		Concurrency:     1,
+	}, nil)
+	if len(res) != 1 {
+		t.Fatalf("expected 1 domain result, got %d", len(res))
+	}
+	if res[0].Status != LinkOK {
+		t.Fatalf("expected LinkOK via sample URL fallback when / returns 404, got %v (%s)", res[0].Status, res[0].Reason)
+	}
+
+	if s, _ := classifyHTTPStatus(502); s != LinkWarn {
+		t.Fatalf("expected 502 to be LinkWarn, got %v", s)
+	}
+	if s, _ := classifyHTTPStatus(522); s != LinkWarn {
+		t.Fatalf("expected Cloudflare 522 to be LinkWarn, got %v", s)
+	}
+	if s, _ := classifyHTTPStatus(999); s != LinkWarn {
+		t.Fatalf("expected 999 to be LinkWarn, got %v", s)
+	}
+	if s, _ := classifyHTTPStatus(404); s != LinkBroken {
+		t.Fatalf("expected 404 to be LinkBroken, got %v", s)
+	}
+}
+
 func TestFilterTombstones(t *testing.T) {
 	now := time.Now()
 	nodes := []SyncNode{

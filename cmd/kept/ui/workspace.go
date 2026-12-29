@@ -22,9 +22,6 @@ func MainWindowView(cx *core.Scope, m *AppModel) core.Node {
 		})
 		return mobileShellView(cx, m)
 	}
-	if cx.Env().OS() == core.OSMacOS {
-		desktop.SetTitleBar(cx, desktop.TitleBarHidden, titleBarHeight)
-	}
 	bindShortcuts(cx, m)
 	m.RegisterGlobalShortcut()
 
@@ -156,6 +153,35 @@ func bindShortcuts(cx *core.Scope, m *AppModel) {
 	})
 }
 
+func windowDragPan(cx *core.Scope) func(core.PanEvent) {
+	var startFrame core.WindowFrame
+	var startScreen core.Point
+	dragging := false
+	return func(e core.PanEvent) {
+		switch e.Phase {
+		case core.GestureBegan:
+			startFrame = desktop.Frame(cx)
+			startScreen = e.ScreenPosition
+			dragging = true
+		case core.GestureChanged:
+			if !dragging {
+				return
+			}
+			dx := e.ScreenPosition.X - startScreen.X
+			dy := e.ScreenPosition.Y - startScreen.Y
+			desktop.SetWindowFrame(cx, core.WindowFrame{
+				X:      startFrame.X + dx,
+				Y:      startFrame.Y + dy,
+				Move:   true,
+				Width:  startFrame.Width,
+				Height: startFrame.Height,
+			})
+		case core.GestureEnded, core.GestureCancelled:
+			dragging = false
+		}
+	}
+}
+
 func topToolbar(cx *core.Scope, m *AppModel) core.Node {
 	navBtn := func(label string, glyph func() *core.SVG, enabled func() bool, onPress func()) core.Node {
 		return ui.Button{
@@ -169,10 +195,11 @@ func topToolbar(cx *core.Scope, m *AppModel) core.Node {
 			OnPress:  onPress,
 		}
 	}
+	drag := windowDragPan(cx)
 	return core.View{
-		Class:   "flex-row items-center gap-3 pl-3 pr-3 border-b border-gv-line bg-gv-list",
-		Style:   core.Style{Height: core.Pt(titleBarHeight)},
-		Desktop: dragRegion(),
+		Class: "flex-row items-center gap-2.5 pl-3 pr-3 border-b border-gv-line-soft bg-gv-list",
+		Style: core.Style{Height: core.Pt(titleBarHeight)},
+		OnPan: drag,
 		Children: []core.Node{
 			core.View{
 				Class: "flex-row items-center gap-0.5",
@@ -184,6 +211,7 @@ func topToolbar(cx *core.Scope, m *AppModel) core.Node {
 			core.View{
 				Class: "flex-row items-baseline gap-2 shrink",
 				Style: core.Style{MinWidth: core.Pt(0)},
+				OnPan: drag,
 				Children: []core.Node{
 					core.Text{MaxLines: 1, Class: "text-[15px] font-semibold text-gv-fg", ContentFunc: m.CurrentTitle},
 					core.Text{
@@ -194,7 +222,7 @@ func topToolbar(cx *core.Scope, m *AppModel) core.Node {
 							case RouteVersions:
 								return fmt.Sprintf("%d 个远端版本", len(m.RemoteVersions.Get()))
 							case RouteLogs:
-								return fmt.Sprintf("%d 条记录", len(m.Metadata.Get().SyncLogs))
+								return fmt.Sprintf("%d 条记录", len(m.VisibleSyncLogs()))
 							case RouteSettings:
 								return ""
 							}
@@ -209,7 +237,7 @@ func topToolbar(cx *core.Scope, m *AppModel) core.Node {
 					},
 				},
 			},
-			core.View{Class: "flex-1"},
+			core.View{Class: "flex-1", Style: core.Style{Height: core.Pt(titleBarHeight)}, OnPan: drag},
 			core.View{
 				Class: "flex-row items-center gap-1",
 				Style: core.Style{FlexShrink: core.NoShrink},
@@ -279,7 +307,7 @@ func sidebarView(cx *core.Scope, m *AppModel) core.Node {
 			return core.Style{Width: core.Pt(core.Points(m.SidebarW.Get())), FlexShrink: core.NoShrink}
 		},
 		Children: []core.Node{
-			core.View{Style: core.Style{Height: core.Pt(titleBarHeight)}, Desktop: dragRegion()},
+			core.View{Style: core.Style{Height: core.Pt(titleBarHeight)}, OnPan: windowDragPan(cx)},
 			core.View{
 				Class: "px-2.5 pb-1.5 gap-px",
 				Children: []core.Node{
@@ -331,7 +359,7 @@ func sidebarView(cx *core.Scope, m *AppModel) core.Node {
 						m.Route.Set(RouteVersions)
 						m.RefreshRemoteVersions()
 					}),
-					sidebarRow("同步日志", lucide.ScrollText, 0x636366, func() int { return len(m.Metadata.Get().SyncLogs) }, func() bool { return m.Route.Get() == RouteLogs }, func() { m.Route.Set(RouteLogs) }),
+					sidebarRow("同步日志", lucide.ScrollText, 0x636366, func() int { return len(m.VisibleSyncLogs()) }, func() bool { return m.Route.Get() == RouteLogs }, func() { m.Route.Set(RouteLogs) }),
 					sidebarRow("设置", lucide.Settings, 0x8e8e93, nil, func() bool { return m.Route.Get() == RouteSettings }, func() { m.Route.Set(RouteSettings) }),
 				},
 			},
